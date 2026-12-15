@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -44,6 +44,7 @@ jobs:
             if ([string]::IsNullOrWhiteSpace($v)) { $v = "1.0.0" }
           }
           echo "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved desktop version: $v"
       - name: Generate Windows icon (.ico)
         shell: pwsh
         run: |
@@ -64,32 +65,43 @@ jobs:
           Copy-Item (Join-Path $src "libvlc.dll") $dst -Force
           Copy-Item (Join-Path $src "libvlccore.dll") $dst -Force
           Copy-Item (Join-Path $src "plugins") (Join-Path $dst "plugins") -Recurse -Force
-          # 精简与内嵌渲染无关的 GUI/Lua/可视化插件
           foreach ($drop in @("gui", "lua", "visualization", "services_discovery")) {
             $p = Join-Path $dst "plugins/$drop"
             if (Test-Path $p) { Remove-Item $p -Recurse -Force }
           }
-      - name: Test and package Windows MSI + Portable ZIP
+      - name: Run Desktop unit tests
         shell: pwsh
+        env:
+          HONGGUOTV_DESKTOP_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          .\kotlin-tv\gradlew.bat -p kotlin-tv :desktop:test :desktop:packageMsi :desktop:createDistributable -PdesktopVersion=${{ steps.ver.outputs.version }} --console=plain
+          .\kotlin-tv\gradlew.bat -p kotlin-tv :desktop:test --console=plain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package Windows MSI and Portable ZIP
+        shell: pwsh
+        env:
+          HONGGUOTV_DESKTOP_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          .\kotlin-tv\gradlew.bat -p kotlin-tv :desktop:packageMsi :desktop:createDistributable --console=plain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path desktop-dist | Out-Null
-          $ver = "${{ steps.ver.outputs.version }}"
+          $ver = $env:HONGGUOTV_DESKTOP_VERSION
           $msi = Get-ChildItem kotlin-tv/desktop/build/compose/binaries/main/msi -Filter *.msi | Select-Object -First 1
+          if (-not $msi) { throw "MSI file not found" }
           Copy-Item $msi.FullName "desktop-dist/HongguoTV-Desktop-$ver-windows-x64.msi"
-          $appDir = "kotlin-tv/desktop/build/compose/binaries/main/app/HongguoTVDesktop"
-          Compress-Archive -Path "$appDir\*" -DestinationPath "desktop-dist/HongguoTV-Desktop-$ver-windows-x64-portable.zip" -Force
+          $appDir = Get-ChildItem kotlin-tv/desktop/build/compose/binaries/main/app -Directory | Select-Object -First 1
+          if (-not $appDir) { throw "Portable app directory not found" }
+          Compress-Archive -Path "$($appDir.FullName)\*" -DestinationPath "desktop-dist/HongguoTV-Desktop-$ver-windows-x64-portable.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
           path: desktop-dist/*
 
-  build-macos:
-    runs-on: macos-latest
+  build-linux:
+    runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -103,6 +115,60 @@ jobs:
             v="${v:-1.0.0}"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Resolved desktop version: $v"
+      - name: Prepare icon and bundle Linux libvlc runtime (Strategy A)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libvlc-dev vlc-plugin-base fakeroot
+          mkdir -p kotlin-tv/desktop/icons kotlin-tv/desktop/resources/linux/vlc/lib kotlin-tv/desktop/resources/linux/vlc/plugins
+          cp assets/brand/logo-pixel.png kotlin-tv/desktop/icons/icon.png
+          cp -a /usr/lib/x86_64-linux-gnu/libvlc.so* kotlin-tv/desktop/resources/linux/vlc/lib/
+          cp -a /usr/lib/x86_64-linux-gnu/libvlccore.so* kotlin-tv/desktop/resources/linux/vlc/lib/
+          cp -a /usr/lib/x86_64-linux-gnu/vlc/plugins/* kotlin-tv/desktop/resources/linux/vlc/plugins/
+          rm -rf kotlin-tv/desktop/resources/linux/vlc/plugins/gui \
+                 kotlin-tv/desktop/resources/linux/vlc/plugins/lua \
+                 kotlin-tv/desktop/resources/linux/vlc/plugins/visualization
+      - name: Run Desktop unit tests
+        env:
+          HONGGUOTV_DESKTOP_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ./kotlin-tv/gradlew -p kotlin-tv :desktop:test --console=plain
+      - name: Package Linux DEB and Portable TAR.GZ
+        env:
+          HONGGUOTV_DESKTOP_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ./kotlin-tv/gradlew -p kotlin-tv :desktop:packageDeb :desktop:createDistributable --console=plain
+          mkdir -p desktop-dist
+          ver="$HONGGUOTV_DESKTOP_VERSION"
+          deb="$(ls kotlin-tv/desktop/build/compose/binaries/main/deb/*.deb | head -n 1)"
+          cp "$deb" "desktop-dist/HongguoTV-Desktop-${ver}-linux-amd64.deb"
+          app_dir="$(ls kotlin-tv/desktop/build/compose/binaries/main/app | head -n 1)"
+          tar -czf "desktop-dist/HongguoTV-Desktop-${ver}-linux-amd64.tar.gz" -C kotlin-tv/desktop/build/compose/binaries/main/app "$app_dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          path: desktop-dist/*
+
+  build-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#desktop-v}"
+          else
+            v="${{ github.event.inputs.version }}"
+            v="${v:-1.0.0}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Resolved desktop version: $v"
       - name: Generate macOS icon (.icns)
         run: |
           mkdir -p kotlin-tv/desktop/icons "$RUNNER_TEMP/icon.iconset"
@@ -122,11 +188,18 @@ jobs:
           rm -rf kotlin-tv/desktop/resources/macos/vlc/plugins/libmacosx_plugin.dylib \
                  kotlin-tv/desktop/resources/macos/vlc/plugins/liblua_plugin.dylib
           hdiutil detach "$RUNNER_TEMP/vlc-mnt" || true
-      - name: Test and package macOS DMG
+      - name: Run Desktop unit tests
+        env:
+          HONGGUOTV_DESKTOP_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          ./kotlin-tv/gradlew -p kotlin-tv :desktop:test :desktop:packageDmg -PdesktopVersion="${{ steps.ver.outputs.version }}" --console=plain
+          ./kotlin-tv/gradlew -p kotlin-tv :desktop:test --console=plain
+      - name: Package macOS DMG
+        env:
+          HONGGUOTV_DESKTOP_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ./kotlin-tv/gradlew -p kotlin-tv :desktop:packageDmg --console=plain
           mkdir -p desktop-dist
-          ver="${{ steps.ver.outputs.version }}"
+          ver="$HONGGUOTV_DESKTOP_VERSION"
           dmg="$(ls kotlin-tv/desktop/build/compose/binaries/main/dmg/*.dmg | head -n 1)"
           cp "$dmg" "desktop-dist/HongguoTV-Desktop-${ver}-macos-arm64.dmg"
       - uses: actions/upload-artifact@v4
@@ -134,59 +207,16 @@ jobs:
           name: desktop-macos
           path: desktop-dist/*
 
-  build-linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Resolve version
-        id: ver
-        run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            v="${GITHUB_REF_NAME#desktop-v}"
-          else
-            v="${{ github.event.inputs.version }}"
-            v="${v:-1.0.0}"
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-      - name: Prepare icon and bundle Linux libvlc runtime (Strategy A)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libvlc-dev vlc-plugin-base fakeroot
-          mkdir -p kotlin-tv/desktop/icons kotlin-tv/desktop/resources/linux/vlc/lib kotlin-tv/desktop/resources/linux/vlc/plugins
-          cp assets/brand/logo-pixel.png kotlin-tv/desktop/icons/icon.png
-          cp -a /usr/lib/x86_64-linux-gnu/libvlc.so* kotlin-tv/desktop/resources/linux/vlc/lib/
-          cp -a /usr/lib/x86_64-linux-gnu/libvlccore.so* kotlin-tv/desktop/resources/linux/vlc/lib/
-          cp -a /usr/lib/x86_64-linux-gnu/vlc/plugins/* kotlin-tv/desktop/resources/linux/vlc/plugins/
-          rm -rf kotlin-tv/desktop/resources/linux/vlc/plugins/gui \
-                 kotlin-tv/desktop/resources/linux/vlc/plugins/lua \
-                 kotlin-tv/desktop/resources/linux/vlc/plugins/visualization
-      - name: Test and package Linux DEB + Portable TAR.GZ
-        run: |
-          ./kotlin-tv/gradlew -p kotlin-tv :desktop:test :desktop:packageDeb :desktop:createDistributable -PdesktopVersion="${{ steps.ver.outputs.version }}" --console=plain
-          mkdir -p desktop-dist
-          ver="${{ steps.ver.outputs.version }}"
-          deb="$(ls kotlin-tv/desktop/build/compose/binaries/main/deb/*.deb | head -n 1)"
-          cp "$deb" "desktop-dist/HongguoTV-Desktop-${ver}-linux-amd64.deb"
-          tar -czf "desktop-dist/HongguoTV-Desktop-${ver}-linux-amd64.tar.gz" -C kotlin-tv/desktop/build/compose/binaries/main/app HongguoTVDesktop
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-linux
-          path: desktop-dist/*
-
   publish-release:
-    needs: [build-windows, build-macos, build-linux]
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'desktop-v') && github.repository == 'wxfyes/hongguoTV'
+    needs: [build-windows, build-linux, build-macos]
+    if: always() && github.ref_type == 'tag' && startsWith(github.ref_name, 'desktop-v') && github.repository == 'wxfyes/hongguoTV' && (needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: desktop-*
           path: all-dist
           merge-multiple: true
       - name: Generate SHA256SUMS and publish non-latest Desktop Release
@@ -195,6 +225,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd all-dist
+          ls -lh
           sha256sum HongguoTV-Desktop-* > SHA256SUMS
           VER="${TAG#desktop-v}"
           NOTES=$(cat <<EOF
@@ -207,7 +238,6 @@ jobs:
           - 内置独立桌面版检查更新，与 Android TV 端 Release 完全隔离
           EOF
           )
-          # 关键：--latest=false 防止覆盖 Android TV 端的 latest Release！
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "${{ github.repository }}" * --clobber
           else
