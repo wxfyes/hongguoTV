@@ -49,7 +49,7 @@ class DesktopStore(
                     else runCatching { deviceFile.readText(Charsets.UTF_8) }.getOrNull()
                 }
 
-            override fun save(value: String?) =
+            override fun save(value: String?) {
                 synchronized(this@DesktopStore) {
                     if (value.isNullOrBlank()) {
                         deviceFile.delete()
@@ -57,6 +57,7 @@ class DesktopStore(
                         writeAtomic(deviceFile, value)
                     }
                 }
+            }
         }
 
     init {
