@@ -195,6 +195,23 @@ class DesktopStore(
         writeAtomic(searchHistoryFile, arr.toString())
     }
 
+    @Synchronized
+    fun loadFeedCursor(channelKey: String): String? {
+        val file = File(dir, "feed_cursor_$channelKey.json")
+        if (!file.isFile) return null
+        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    @Synchronized
+    fun saveFeedCursor(channelKey: String, snapshot: String) {
+        writeAtomic(File(dir, "feed_cursor_$channelKey.json"), snapshot)
+    }
+
+    @Synchronized
+    fun clearFeedCursor(channelKey: String) {
+        File(dir, "feed_cursor_$channelKey.json").delete()
+    }
+
     private fun writeAtomic(target: File, content: String) {
         dir.mkdirs()
         val tmp = File(dir, target.name + ".tmp")

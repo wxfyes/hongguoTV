@@ -18,6 +18,7 @@ internal constructor(
     @Volatile internal var session: String = "",
     @Volatile internal var offset: Int = 0,
 ) {
+    constructor() : this("", 0)
     internal val seen = linkedSetOf<String>()
     internal var expectedPage = 1
     internal var lastPage = 0

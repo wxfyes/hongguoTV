@@ -55,6 +55,7 @@ import com.hongguotv.desktop.ui.AccountScreen
 import com.hongguotv.desktop.ui.CinemaColors
 import com.hongguotv.desktop.ui.DetailScreen
 import com.hongguotv.desktop.ui.DiscoverScreen
+import com.hongguotv.desktop.ui.FeedScreen
 import com.hongguotv.desktop.ui.HomeScreen
 import com.hongguotv.desktop.ui.HongguoDesktopTheme
 import com.hongguotv.desktop.ui.PlayerScreen
@@ -98,7 +99,35 @@ fun main() = application {
         title = DesktopBuildConfig.APP_NAME,
         icon = appIcon,
         onPreviewKeyEvent = { event ->
-            if (event.type != KeyEventType.KeyDown || !vm.isPlayerVisible) return@Window false
+            if (event.type != KeyEventType.KeyDown) return@Window false
+            if (vm.isFeedActive) {
+                return@Window when (event.key) {
+                    Key.Spacebar -> {
+                        vm.player.togglePlayPause()
+                        true
+                    }
+                    Key.DirectionDown, Key.N -> {
+                        vm.nextFeedSeries()
+                        true
+                    }
+                    Key.DirectionUp, Key.P -> {
+                        vm.previousFeedSeries()
+                        true
+                    }
+                    Key.Enter -> {
+                        vm.enterFullDramaFromFeed(0, keepCurrentIfFirst = true)
+                        true
+                    }
+                    Key.D -> {
+                        val next = !vm.settings.danmakuEnabled
+                        vm.updateSettings(vm.settings.copy(danmakuEnabled = next))
+                        vm.showToast(if (next) "已开启弹幕" else "已关闭弹幕")
+                        true
+                    }
+                    else -> false
+                }
+            }
+            if (!vm.isPlayerVisible) return@Window false
             when (event.key) {
                 Key.Spacebar -> {
                     vm.player.togglePlayPause()
@@ -173,7 +202,7 @@ private fun DesktopAppShell(vm: DesktopViewModel, appIcon: BitmapPainter?) {
                         DetailScreen(detail, vm)
                     } else {
                         when (vm.currentTab) {
-                            NavTab.HOME -> HomeScreen(vm)
+                            NavTab.HOME -> if (vm.homeFeedMode) FeedScreen(vm) else HomeScreen(vm)
                             NavTab.DISCOVER -> DiscoverScreen(vm)
                             NavTab.RANK -> RankScreen(vm)
                             NavTab.SEARCH -> SearchScreen(vm)

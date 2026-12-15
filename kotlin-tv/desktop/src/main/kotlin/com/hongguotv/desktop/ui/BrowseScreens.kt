@@ -80,6 +80,12 @@ fun HomeScreen(vm: DesktopViewModel) {
                 )
             }
             Spacer(Modifier.weight(1f))
+            SelectablePill(
+                text = "切回沉浸刷剧",
+                selected = true,
+                onClick = { vm.toggleHomeFeedMode(true) },
+            )
+            Spacer(Modifier.width(8.dp))
             IconButton(onClick = { vm.loadHome(reset = true) }) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = CinemaColors.TextSecondary)
             }

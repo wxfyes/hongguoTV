@@ -32,19 +32,24 @@ import com.hongguotv.core.Detail
 import com.hongguotv.core.DiscoveryCursor
 import com.hongguotv.core.DiscoveryGroup
 import com.hongguotv.core.DiscoverySelection
+import com.hongguotv.core.DramaCategory
 import com.hongguotv.core.EmptyPlaybackResponseException
+import com.hongguotv.core.NoNewRecommendationsException
 import com.hongguotv.core.PlaybackDeviceSession
 import com.hongguotv.core.PlaybackRoutePreference
 import com.hongguotv.core.PlaybackRouteTag
 import com.hongguotv.core.PublicComments
 import com.hongguotv.core.RankBoard
 import com.hongguotv.core.RankSnapshot
+import com.hongguotv.core.RecommendationCursor
+import com.hongguotv.core.RecommendationFeed
 import com.hongguotv.core.RelatedWork
 import com.hongguotv.core.RemoteVideo
 import com.hongguotv.core.Rendition
 import com.hongguotv.core.Series
 import com.hongguotv.core.StreamLadder
 import com.hongguotv.core.TimedComments
+import com.hongguotv.core.TrialHint
 import com.hongguotv.core.WebLogin
 import java.io.Closeable
 import java.io.File
@@ -65,6 +70,13 @@ enum class MobileTab(val label: String) {
     RANK("排行"),
     SEARCH("搜索"),
     ACCOUNT("我的"),
+}
+
+enum class MobileFeedChannel(val label: String, val key: String, val category: DramaCategory?) {
+    RECOMMEND("推荐", "recommend", null),
+    REAL("真人剧", "real", DramaCategory.REAL),
+    AI("AI 剧", "ai", DramaCategory.AI),
+    COMIC("漫剧", "comic", DramaCategory.COMIC),
 }
 
 data class MobileDanmaku(
@@ -117,13 +129,24 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     var cacheSizeText by mutableStateOf("计算中…")
     var cacheClearing by mutableStateOf(false)
 
-    // --- 推荐首页 ---
-    var homeType by mutableStateOf(ContentType.SHORT)
-    var homeItems by mutableStateOf<List<Series>>(emptyList())
-    var homePage by mutableIntStateOf(1)
-    var homeHasMore by mutableStateOf(true)
-    var homeLoading by mutableStateOf(false)
-    var homeError by mutableStateOf<String?>(null)
+    // --- 沉浸推荐流首页（对齐官方红果短剧：打开即播，上下滑切剧，看完第1集自动进第2集正剧） ---
+    var feedChannel by mutableStateOf(MobileFeedChannel.RECOMMEND)
+    var feedItems by mutableStateOf<List<Series>>(emptyList())
+    var feedIndex by mutableIntStateOf(0)
+    var feedLoading by mutableStateOf(false)
+    var feedError by mutableStateOf<String?>(null)
+    var feedHasMore by mutableStateOf(true)
+    var feedHints by mutableStateOf<Map<String, TrialHint>>(emptyMap())
+    private val feedCursors = mutableMapOf<MobileFeedChannel, RecommendationCursor>()
+    private val feedPages = mutableMapOf<MobileFeedChannel, Int>()
+    private var feedLoadJob: Job? = null
+    private var feedDetailJob: Job? = null
+
+    val currentFeedSeries: Series?
+        get() = feedItems.getOrNull(feedIndex)
+
+    val isFeedActive: Boolean
+        get() = !isPlayerVisible && activeDetail == null && currentTab == MobileTab.HOME
 
     // --- 全 8 维分类筛选 ---
     var discoverSelection by mutableStateOf(DiscoverySelection())
@@ -239,7 +262,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
             cloudProfile = prof
             refreshCloudData()
         }
-        loadHome(reset = true)
+        loadFeed(reset = true)
         startTicker()
         refreshCacheSize()
         checkMobileUpdate(silent = true)
@@ -327,10 +350,25 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     }
 
     fun selectTab(tab: MobileTab) {
+        val leavingHome = currentTab == MobileTab.HOME && tab != MobileTab.HOME
         currentTab = tab
         activeDetail = null
+        if (leavingHome && !isPlayerVisible) {
+            exoPlayer.pause()
+        }
         when (tab) {
-            MobileTab.HOME -> if (homeItems.isEmpty() && !homeLoading) loadHome(reset = true)
+            MobileTab.HOME -> {
+                if (feedItems.isEmpty() && !feedLoading) {
+                    loadFeed(reset = true)
+                } else if (!isPlayerVisible) {
+                    val cur = currentFeedSeries
+                    if (cur != null && playingDetail?.series?.id == cur.id && currentRemoteVideo != null) {
+                        exoPlayer.play()
+                    } else if (cur != null) {
+                        playFeedAt(feedIndex)
+                    }
+                }
+            }
             MobileTab.DISCOVER -> if (discoverItems.isEmpty() && !discoverLoading) loadDiscover(reset = true)
             MobileTab.RANK -> if (rankSnapshots[rankBoard] == null && !rankLoading) loadRank(rankBoard)
             MobileTab.ACCOUNT -> if (credentials != null && cloudHistory.isEmpty() && !cloudLoading) refreshCloudData()
@@ -339,35 +377,217 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     }
 
     fun openDiscoverGenre(genreId: String) {
+        if (currentTab == MobileTab.HOME && !isPlayerVisible) exoPlayer.pause()
         currentTab = MobileTab.DISCOVER
         activeDetail = null
         discoverSelection = DiscoverySelection().choose("genre", genreId)
         loadDiscover(reset = true)
     }
 
-    // ==================== 首页 ====================
+    // ==================== 首页沉浸推荐流 ====================
 
-    fun switchHomeType(type: ContentType) {
-        if (homeType == type && homeItems.isNotEmpty()) return
-        homeType = type
-        loadHome(reset = true)
+    fun switchFeedChannel(channel: MobileFeedChannel) {
+        if (feedChannel == channel && feedItems.isNotEmpty()) return
+        feedChannel = channel
+        feedItems = emptyList()
+        feedIndex = 0
+        feedHints = emptyMap()
+        feedError = null
+        loadFeed(reset = true)
     }
 
-    fun loadHome(reset: Boolean = false) {
-        if (homeLoading) return
-        val nextPage = if (reset) 1 else homePage + 1
-        homeLoading = true
-        homeError = null
-        val type = homeType
-        scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { repo.home(nextPage, type) } }
-            homeLoading = false
-            res.onSuccess { page ->
-                homePage = nextPage
-                homeHasMore = page.hasMore
-                homeItems = if (reset) page.items else (homeItems + page.items).distinctBy { it.id }
-            }.onFailure { homeError = it.message ?: "加载推荐失败" }
+    fun refreshFeed() {
+        val ch = feedChannel
+        feedCursors.remove(ch)
+        feedPages.remove(ch)
+        store.clearFeedCursor(ch.key)
+        feedItems = emptyList()
+        feedIndex = 0
+        feedHints = emptyMap()
+        feedError = null
+        showToast("正在刷新「${ch.label}」推荐流…")
+        loadFeed(reset = true)
+    }
+
+    fun loadFeed(reset: Boolean = false) {
+        if (feedLoading) return
+        val ch = feedChannel
+        val cursor =
+            if (reset) {
+                feedCursors.getOrPut(ch) {
+                    RecommendationCursor().also { c ->
+                        store.loadFeedCursor(ch.key)?.let { c.restore(it) }
+                    }
+                }
+            } else {
+                feedCursors.getOrPut(ch) { RecommendationCursor() }
+            }
+        val nextPage = if (reset) 1 else (feedPages[ch] ?: 1) + 1
+        feedLoading = true
+        feedError = null
+        feedLoadJob?.cancel()
+        feedLoadJob =
+            scope.launch {
+                val res =
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val feed =
+                                RecommendationFeed(
+                                    http = repo.http,
+                                    account = credentials,
+                                    cursor = cursor,
+                                    category = ch.category,
+                                    playbackSession = PlaybackDeviceSession.shared,
+                                )
+                            try {
+                                feed.page(nextPage)
+                            } catch (_: NoNewRecommendationsException) {
+                                // 推荐批次耗尽自动新开会话续刷
+                                val fresh = cursor.nextBatch(restartSession = true)
+                                feedCursors[ch] = fresh
+                                RecommendationFeed(
+                                    http = repo.http,
+                                    account = credentials,
+                                    cursor = fresh,
+                                    category = ch.category,
+                                    playbackSession = PlaybackDeviceSession.shared,
+                                ).page(1)
+                            }
+                        }
+                    }
+                feedLoading = false
+                if (feedChannel != ch) return@launch
+                res.onSuccess { page ->
+                    feedPages[ch] = nextPage
+                    feedHasMore = page.hasMore
+                    feedHints = if (reset) page.trialHints else (feedHints + page.trialHints)
+                    val merged =
+                        if (reset) page.items.distinctBy { it.id }
+                        else (feedItems + page.items).distinctBy { it.id }
+                    feedItems = merged
+                    store.saveFeedCursor(ch.key, (feedCursors[ch] ?: cursor).snapshot())
+                    if (reset && merged.isNotEmpty() && isFeedActive) {
+                        feedIndex = 0
+                        playFeedAt(0)
+                    } else if (merged.isEmpty()) {
+                        feedError = "暂未获取到推荐短剧，点击重试"
+                    }
+                }.onFailure { err ->
+                    if (feedItems.isEmpty()) {
+                        feedError = err.message ?: "加载推荐流失败"
+                    } else {
+                        showToast("加载更多推荐失败")
+                    }
+                }
+            }
+    }
+
+    fun nextFeedSeries() {
+        if (feedItems.isEmpty()) {
+            loadFeed(reset = true)
+            return
         }
+        if (feedIndex + 1 < feedItems.size) {
+            feedIndex += 1
+            playFeedAt(feedIndex)
+            if (feedItems.size - feedIndex <= 3 && feedHasMore && !feedLoading) {
+                loadFeed(reset = false)
+            }
+        } else if (feedHasMore && !feedLoading) {
+            showToast("正在加载更多推荐短剧…")
+            loadFeed(reset = false)
+        } else {
+            refreshFeed()
+        }
+    }
+
+    fun previousFeedSeries() {
+        if (feedIndex > 0) {
+            feedIndex -= 1
+            playFeedAt(feedIndex)
+        } else {
+            showToast("已是第一部推荐短剧")
+        }
+    }
+
+    fun playFeedAt(index: Int) {
+        val series = feedItems.getOrNull(index) ?: return
+        feedIndex = index
+        feedCursors[feedChannel]?.let { c ->
+            c.markSeen(series.id)
+            store.saveFeedCursor(feedChannel.key, c.snapshot())
+        }
+        val hint = feedHints[series.id]
+        feedDetailJob?.cancel()
+        if (hint != null && hint.episodeId.isNotBlank()) {
+            // 有试播第 1 集 ID：零等待直接秒起播，同时后台静默拉取完整分集目录
+            val quickDetail = Detail(series, listOf(hint.episodeId))
+            playingDetail = quickDetail
+            playingEpisodeIndex = 0
+            startEpisodePlayback(quickDetail, 0, 0L, settings.maxQuality)
+            feedDetailJob =
+                scope.launch {
+                    val full = withContext(Dispatchers.IO) { runCatching { repo.detail(series) }.getOrNull() }
+                    if (full != null && full.episodes.isNotEmpty() && playingDetail?.series?.id == series.id) {
+                        playingDetail = full
+                    }
+                }
+        } else {
+            playingDetail = Detail(series, emptyList())
+            playingEpisodeIndex = 0
+            playJob?.cancel()
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            currentRemoteVideo?.close()
+            currentRemoteVideo = null
+            playerLoading = true
+            playerError = null
+            playerStatusText = "正在加载《${series.title}》…"
+            playJob =
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series) } }
+                    res.onSuccess { detail ->
+                        if (currentFeedSeries?.id != series.id || !isFeedActive) return@onSuccess
+                        playingDetail = detail
+                        playingEpisodeIndex = 0
+                        startEpisodePlayback(detail, 0, 0L, settings.maxQuality)
+                    }.onFailure { err ->
+                        playerLoading = false
+                        playerError = err.message ?: "加载推荐短剧失败"
+                    }
+                }
+        }
+    }
+
+    /** 从首页沉浸推荐流一键切入全集正剧播放器（无缝衔接当前进度或指定集数）。 */
+    fun enterFullDramaFromFeed(episodeIndex: Int = 0, keepCurrentIfFirst: Boolean = true) {
+        val series = currentFeedSeries ?: return
+        val current = playingDetail
+        if (current != null && current.series.id == series.id && current.episodes.size > 1) {
+            isPlayerVisible = true
+            if (keepCurrentIfFirst && episodeIndex == playingEpisodeIndex && currentRemoteVideo != null) {
+                // 无缝续播当前进度，不重新缓冲
+                if (!exoPlayer.isPlaying) exoPlayer.play()
+                return
+            }
+            val targetIdx = episodeIndex.coerceIn(0, current.episodes.lastIndex)
+            playingEpisodeIndex = targetIdx
+            startEpisodePlayback(current, targetIdx, 0L, settings.maxQuality)
+            return
+        }
+        // 全集目录尚未拉完时立刻拉取并进入正剧
+        isPlayerVisible = true
+        if (keepCurrentIfFirst && episodeIndex == 0 && currentRemoteVideo != null) {
+            // 边播边补全集目录
+            scope.launch {
+                val full = withContext(Dispatchers.IO) { runCatching { repo.detail(series) }.getOrNull() }
+                if (full != null && full.episodes.isNotEmpty() && playingDetail?.series?.id == series.id) {
+                    playingDetail = full
+                }
+            }
+            return
+        }
+        playFromHistory(series, episodeIndex, 0L)
     }
 
     // ==================== 分类（全 8 维） ====================
@@ -477,6 +697,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     // ==================== 详情与收藏 ====================
 
     fun openDetail(series: Series) {
+        if (!isPlayerVisible) exoPlayer.pause()
         activeDetail = Detail(series, emptyList())
         activeRelated = emptyList()
         detailLoading = true
@@ -500,6 +721,9 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     fun closeDetail() {
         activeDetail = null
         detailError = null
+        if (isFeedActive && currentFeedSeries != null && currentRemoteVideo != null) {
+            exoPlayer.play()
+        }
     }
 
     fun isFavorite(seriesId: String): Boolean =
@@ -745,19 +969,52 @@ class MobileViewModel(private val appContext: Context) : Closeable {
 
     fun closePlayer() {
         saveCurrentProgress(forceCloud = true)
+        isPlayerVisible = false
+        isLandscapePlayer = false
+        playerError = null
+        if (currentTab == MobileTab.HOME && activeDetail == null && currentFeedSeries != null) {
+            // 从正剧退回首页推荐流时无缝恢复当前推荐流
+            val cur = currentFeedSeries!!
+            if (playingDetail?.series?.id == cur.id && currentRemoteVideo != null) {
+                exoPlayer.play()
+            } else {
+                playFeedAt(feedIndex)
+            }
+            return
+        }
         playJob?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         currentRemoteVideo?.close()
         currentRemoteVideo = null
-        isPlayerVisible = false
-        isLandscapePlayer = false
-        playerError = null
     }
 
     private fun onPlaybackEnded() {
         saveCurrentProgress(forceCloud = true)
         val detail = playingDetail ?: return
+        // 在首页推荐流看完整第一集未滑走：自动加载全集并无缝续播第 2 集进入正剧！
+        if (!isPlayerVisible && currentTab == MobileTab.HOME) {
+            if (detail.episodes.size > 1) {
+                isPlayerVisible = true
+                playingEpisodeIndex = 1
+                showToast("第 1 集已播完，自动续播第 2 集进入正剧")
+                startEpisodePlayback(detail, 1, 0L, settings.maxQuality)
+            } else {
+                scope.launch {
+                    val full = withContext(Dispatchers.IO) { runCatching { repo.detail(detail.series) }.getOrNull() }
+                    if (full != null && full.episodes.size > 1 && !isPlayerVisible && currentFeedSeries?.id == detail.series.id) {
+                        playingDetail = full
+                        isPlayerVisible = true
+                        playingEpisodeIndex = 1
+                        showToast("第 1 集已播完，自动续播第 2 集进入正剧")
+                        startEpisodePlayback(full, 1, 0L, settings.maxQuality)
+                    } else if (isFeedActive) {
+                        nextFeedSeries()
+                    }
+                }
+            }
+            return
+        }
         if (settings.autoNextEpisode && playingEpisodeIndex + 1 < detail.episodes.size) {
             playingEpisodeIndex += 1
             startEpisodePlayback(detail, playingEpisodeIndex, 0L, settings.maxQuality)
@@ -795,7 +1052,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     }
 
     private fun maybeFetchDanmaku() {
-        if (!isPlayerVisible || !settings.danmakuEnabled || danmakuLoading) return
+        if ((!isPlayerVisible && !isFeedActive) || !settings.danmakuEnabled || danmakuLoading) return
         val detail = playingDetail ?: return
         val epId = detail.episodes.getOrNull(playingEpisodeIndex) ?: return
         val dur = durationMs
@@ -835,7 +1092,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
                 var ticks = 0
                 while (isActive) {
                     delay(250)
-                    if (isPlayerVisible) {
+                    if (isPlayerVisible || isFeedActive) {
                         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val dur = exoPlayer.duration.coerceAtLeast(0L)
                         positionMs = pos

@@ -162,4 +162,15 @@ class MobileStore(context: Context) {
                 .put("playbackRoute", s.playbackRoute)
         prefs.edit().putString("settings", o.toString()).apply()
     }
+
+    fun loadFeedCursor(channelKey: String): String? =
+        prefs.getString("feed_cursor_$channelKey", null)?.takeIf { it.isNotBlank() }
+
+    fun saveFeedCursor(channelKey: String, snapshot: String) {
+        prefs.edit().putString("feed_cursor_$channelKey", snapshot).apply()
+    }
+
+    fun clearFeedCursor(channelKey: String) {
+        prefs.edit().remove("feed_cursor_$channelKey").apply()
+    }
 }

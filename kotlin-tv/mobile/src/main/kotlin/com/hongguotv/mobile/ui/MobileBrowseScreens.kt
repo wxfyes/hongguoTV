@@ -51,57 +51,6 @@ import com.hongguotv.core.RankBoard
 import com.hongguotv.mobile.MobileViewModel
 
 @Composable
-fun MobileHomeScreen(vm: MobileViewModel) {
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .background(MobileColors.Bar)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "红果短剧",
-                color = MobileColors.TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.width(12.dp))
-            Row(
-                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ContentType.entries.forEach { type ->
-                    MobilePill(
-                        text = type.label,
-                        selected = vm.homeType == type,
-                        onClick = { vm.switchHomeType(type) },
-                    )
-                }
-                MobilePill(
-                    text = "AI 剧专区",
-                    selected = false,
-                    onClick = { vm.openDiscoverGenre("ai_series") },
-                )
-            }
-            IconButton(onClick = { vm.loadHome(reset = true) }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = MobileColors.TextSecondary, modifier = Modifier.size(20.dp))
-            }
-        }
-        HorizontalDivider(color = MobileColors.Border.copy(alpha = 0.5f))
-        MobileSeriesGrid(
-            items = vm.homeItems,
-            isLoading = vm.homeLoading,
-            error = vm.homeError,
-            hasMore = vm.homeHasMore,
-            onLoadMore = { vm.loadHome(reset = false) },
-            onRetry = { vm.loadHome(reset = vm.homeItems.isEmpty()) },
-            onSelect = { vm.openDetail(it) },
-        )
-    }
-}
-
-@Composable
 fun MobileDiscoverScreen(vm: MobileViewModel) {
     var expanded by remember { mutableStateOf(true) }
     val groups = if (expanded) vm.discoverGroups else vm.discoverGroups.take(2)

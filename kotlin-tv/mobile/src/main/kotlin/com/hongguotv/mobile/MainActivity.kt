@@ -41,7 +41,7 @@ import com.hongguotv.mobile.ui.MobileAccountScreen
 import com.hongguotv.mobile.ui.MobileColors
 import com.hongguotv.mobile.ui.MobileDetailScreen
 import com.hongguotv.mobile.ui.MobileDiscoverScreen
-import com.hongguotv.mobile.ui.MobileHomeScreen
+import com.hongguotv.mobile.ui.MobileFeedScreen
 import com.hongguotv.mobile.ui.MobilePlayerScreen
 import com.hongguotv.mobile.ui.MobileRankScreen
 import com.hongguotv.mobile.ui.MobileSearchScreen
@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (::vm.isInitialized && vm.isPlayerVisible) {
+        if (::vm.isInitialized) {
             vm.exoPlayer.pause()
         }
     }
@@ -148,7 +148,7 @@ private fun MobileAppRoot(vm: MobileViewModel) {
             ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                     when (vm.currentTab) {
-                        MobileTab.HOME -> MobileHomeScreen(vm)
+                        MobileTab.HOME -> MobileFeedScreen(vm)
                         MobileTab.DISCOVER -> MobileDiscoverScreen(vm)
                         MobileTab.RANK -> MobileRankScreen(vm)
                         MobileTab.SEARCH -> MobileSearchScreen(vm)
