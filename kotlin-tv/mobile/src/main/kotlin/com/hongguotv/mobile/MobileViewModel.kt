@@ -395,7 +395,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         detailLoading = true
         detailError = null
         scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series.id) } }
+            val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series) } }
             detailLoading = false
             res.onSuccess { detail ->
                 activeDetail = detail
@@ -472,6 +472,8 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     }
 
     fun playFromHistory(series: Series, episodeIndex: Int, positionMs: Long) {
+        playingDetail = Detail(series, emptyList())
+        playingEpisodeIndex = episodeIndex.coerceAtLeast(0)
         isPlayerVisible = true
         playerLoading = true
         playerError = null
@@ -479,7 +481,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         playJob?.cancel()
         playJob =
             scope.launch {
-                val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series.id) } }
+                val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series) } }
                 res.onSuccess { detail ->
                     playingDetail = detail
                     val idx = episodeIndex.coerceIn(0, detail.episodes.lastIndex.coerceAtLeast(0))

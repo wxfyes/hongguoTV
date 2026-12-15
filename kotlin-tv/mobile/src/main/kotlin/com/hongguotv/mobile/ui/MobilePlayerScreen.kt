@@ -197,7 +197,13 @@ fun MobilePlayerScreen(vm: MobileViewModel) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (detail != null) {
                         Button(
-                            onClick = { vm.playSeries(detail, vm.playingEpisodeIndex, vm.positionMs) },
+                            onClick = {
+                                if (detail.episodes.isEmpty()) {
+                                    vm.playFromHistory(detail.series, vm.playingEpisodeIndex, vm.positionMs)
+                                } else {
+                                    vm.playSeries(detail, vm.playingEpisodeIndex, vm.positionMs)
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = MobileColors.Accent),
                         ) { Text("重试") }
                     }
@@ -538,7 +544,7 @@ private fun MobileDanmakuOverlay(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MobileEpisodesSheet(vm: MobileViewModel, onPicked: () -> Unit) {
     val detail = vm.playingDetail ?: return

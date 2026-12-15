@@ -83,13 +83,21 @@ fun main() = application {
 
     Window(
         onCloseRequest = {
-            vm.close()
+            // 后台清理并立即退出，兜底确保不残留僵尸进程
+            Thread(
+                {
+                    runCatching { vm.close() }
+                    Thread.sleep(600)
+                    Runtime.getRuntime().halt(0)
+                },
+                "hongguo-app-close",
+            ).apply { isDaemon = true }.start()
             exitApplication()
         },
         state = windowState,
         title = DesktopBuildConfig.APP_NAME,
         icon = appIcon,
-        onKeyEvent = { event ->
+        onPreviewKeyEvent = { event ->
             if (event.type != KeyEventType.KeyDown || !vm.isPlayerVisible) return@Window false
             when (event.key) {
                 Key.Spacebar -> {

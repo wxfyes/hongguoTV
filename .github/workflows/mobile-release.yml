@@ -79,6 +79,7 @@ jobs:
           HONGGUOTV_MOBILE_VERSION_CODE: ${{ steps.ver.outputs.code }}
         run: |
           ./kotlin-tv/gradlew -p kotlin-tv :mobile:testDebugUnitTest :mobile:assembleRelease --console=plain
+          ls -lh kotlin-tv/mobile/build/outputs/apk/release/
           mkdir -p mobile-dist
           ver="$HONGGUOTV_MOBILE_VERSION_NAME"
           cp kotlin-tv/mobile/build/outputs/apk/release/mobile-universal-release.apk "mobile-dist/hongguo-mobile-${ver}-universal.apk"

@@ -838,6 +838,28 @@ constructor(
 
     fun detail(id: String): Detail = warmDetails.take(id) ?: fetchDetail(id)
 
+    /**
+     * 已有剧集卡片元数据时的强兜底详情读取：
+     * 优先走官网详情页（补全最新元数据与预览列表），若官网触发 JS 挑战页（"页面没有内容数据"）
+     * 或临时不可用，则无缝降级直连官方 App 原生签名目录接口（不受网页 WAF 影响）。
+     */
+    fun detail(series: Series): Detail {
+        warmDetails.take(series.id)?.let { return it }
+        return try {
+            fetchDetail(series.id)
+        } catch (webErr: IOException) {
+            if (webErr is EpisodeDirectoryUnavailableException) throw webErr
+            val episodes =
+                try {
+                    directoryEpisodes(series.id, 0)
+                } catch (apiErr: IOException) {
+                    webErr.addSuppressed(apiErr)
+                    throw webErr
+                }
+            Detail(series, episodes)
+        }
+    }
+
     private fun fetchDetail(id: String): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
         val o =

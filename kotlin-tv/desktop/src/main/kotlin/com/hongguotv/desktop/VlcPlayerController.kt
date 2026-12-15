@@ -13,6 +13,9 @@ import com.sun.jna.NativeLibrary
 import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -22,6 +25,7 @@ import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
+import uk.co.caprica.vlcj.player.base.State
 import uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer
 import uk.co.caprica.vlcj.player.embedded.videosurface.CallbackVideoSurface
 import uk.co.caprica.vlcj.player.embedded.videosurface.VideoSurfaceAdapters
@@ -68,8 +72,13 @@ class VlcPlayerController(
 
     private var factory: MediaPlayerFactory? = null
     private var mediaPlayer: EmbeddedMediaPlayer? = null
+    private val vlcExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "hongguo-vlc-control").apply { isDaemon = true }
+        }
     @Volatile private var pendingSeekMs: Long = 0L
     @Volatile private var pendingRate: Float = 1.0f
+    @Volatile private var desiredPaused: Boolean = false
     @Volatile private var disposed = false
 
     val isAvailable: Boolean
@@ -79,6 +88,17 @@ class VlcPlayerController(
         initVlc()
     }
 
+    private fun runVlc(action: (EmbeddedMediaPlayer) -> Unit) {
+        if (disposed) return
+        runCatching {
+            vlcExecutor.execute {
+                if (disposed) return@execute
+                val player = mediaPlayer ?: return@execute
+                runCatching { action(player) }
+            }
+        }
+    }
+
     private fun initVlc() {
         try {
             val bundledDir = findBundledVlcDir()
@@ -86,7 +106,9 @@ class VlcPlayerController(
                 "--no-video-title-show",
                 "--no-snapshot-preview",
                 "--quiet",
-                "--avcodec-hw=any",
+                // CallbackVideoSurface 需将帧回读到内存渲染，使用软解可避免 Windows D3D11VA 暂停/恢复管线卡死
+                "--avcodec-hw=none",
+                "--network-caching=1500",
             )
             if (bundledDir != null) {
                 registerNativeSearchPath(bundledDir)
@@ -163,63 +185,86 @@ class VlcPlayerController(
             player.events().addMediaPlayerEventListener(
                 object : MediaPlayerEventAdapter() {
                     override fun playing(mediaPlayer: MediaPlayer) {
+                        desiredPaused = false
                         SwingUtilities.invokeLater {
-                            isPlaying = true
-                            isBuffering = false
+                            if (!disposed) {
+                                isPlaying = true
+                                isBuffering = false
+                            }
                         }
+                        // 绝不在 libvlc 原生事件回调线程里同步调用 libvlc API（否则暂停/恢复必触发重入死锁）
                         val seek = pendingSeekMs
-                        if (seek > 1000L) {
-                            pendingSeekMs = 0L
-                            runCatching { mediaPlayer.controls().setTime(seek) }
-                        }
+                        if (seek > 1000L) pendingSeekMs = 0L
                         val rate = pendingRate
-                        if (rate != 1.0f) {
-                            runCatching { mediaPlayer.controls().setRate(rate) }
-                        }
-                        runCatching {
-                            mediaPlayer.audio().setVolume(volume)
-                            mediaPlayer.audio().setMute(isMuted)
+                        val targetVolume = volume
+                        val targetMute = isMuted
+                        runVlc { mp ->
+                            if (seek > 1000L) mp.controls().setTime(seek)
+                            if (rate != 1.0f) mp.controls().setRate(rate)
+                            mp.audio().setVolume(targetVolume)
+                            mp.audio().setMute(targetMute)
                         }
                     }
 
                     override fun paused(mediaPlayer: MediaPlayer) {
-                        SwingUtilities.invokeLater { isPlaying = false }
+                        desiredPaused = true
+                        SwingUtilities.invokeLater {
+                            if (!disposed) {
+                                isPlaying = false
+                                isBuffering = false
+                            }
+                        }
                     }
 
                     override fun stopped(mediaPlayer: MediaPlayer) {
+                        desiredPaused = false
                         SwingUtilities.invokeLater {
-                            isPlaying = false
-                            isBuffering = false
+                            if (!disposed) {
+                                isPlaying = false
+                                isBuffering = false
+                            }
                         }
                     }
 
                     override fun buffering(mediaPlayer: MediaPlayer, newCache: Float) {
-                        SwingUtilities.invokeLater { isBuffering = newCache < 99.5f }
+                        SwingUtilities.invokeLater {
+                            if (!disposed) isBuffering = newCache < 99.5f
+                        }
                     }
 
                     override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) {
                         if (newLength > 0) {
-                            SwingUtilities.invokeLater { durationMs = newLength }
+                            SwingUtilities.invokeLater {
+                                if (!disposed) durationMs = newLength
+                            }
                         }
                     }
 
                     override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) {
-                        SwingUtilities.invokeLater { positionMs = newTime.coerceAtLeast(0L) }
+                        SwingUtilities.invokeLater {
+                            if (!disposed) positionMs = newTime.coerceAtLeast(0L)
+                        }
                     }
 
                     override fun finished(mediaPlayer: MediaPlayer) {
+                        desiredPaused = false
                         SwingUtilities.invokeLater {
-                            isPlaying = false
-                            isBuffering = false
-                            onFinished()
+                            if (!disposed) {
+                                isPlaying = false
+                                isBuffering = false
+                                onFinished()
+                            }
                         }
                     }
 
                     override fun error(mediaPlayer: MediaPlayer) {
+                        desiredPaused = false
                         SwingUtilities.invokeLater {
-                            isPlaying = false
-                            isBuffering = false
-                            onError("播放器解码或读取流失败")
+                            if (!disposed) {
+                                isPlaying = false
+                                isBuffering = false
+                                onError("播放器解码或读取流失败")
+                            }
                         }
                     }
                 }
@@ -235,30 +280,50 @@ class VlcPlayerController(
     }
 
     fun play(url: String, startPositionMs: Long = 0L, rate: Float = playbackRate) {
-        val player = mediaPlayer ?: return
+        if (mediaPlayer == null || disposed) return
         pendingSeekMs = startPositionMs.coerceAtLeast(0L)
         pendingRate = rate
+        desiredPaused = false
         playbackRate = rate
         positionMs = startPositionMs.coerceAtLeast(0L)
         durationMs = 0L
         isBuffering = true
-        player.media().play(url)
+        runVlc { player ->
+            player.media().play(url)
+        }
     }
 
     fun togglePlayPause() {
-        val player = mediaPlayer ?: return
-        if (isPlaying) player.controls().pause() else player.controls().play()
+        if (mediaPlayer == null || disposed) return
+        val pauseNext = !desiredPaused && isPlaying
+        desiredPaused = pauseNext
+        isPlaying = !pauseNext
+        runVlc { player ->
+            if (pauseNext) {
+                player.controls().setPause(true)
+            } else {
+                // 若处于暂停态则解除暂停；若已停止/播放完则重新起播
+                if (player.status().state() == State.PAUSED) {
+                    player.controls().setPause(false)
+                } else {
+                    player.controls().play()
+                }
+            }
+        }
     }
 
     fun pause() {
-        mediaPlayer?.controls()?.pause()
+        if (mediaPlayer == null || disposed) return
+        desiredPaused = true
+        isPlaying = false
+        runVlc { player -> player.controls().setPause(true) }
     }
 
     fun seekTo(ms: Long) {
-        val player = mediaPlayer ?: return
+        if (mediaPlayer == null || disposed) return
         val target = ms.coerceIn(0L, durationMs.coerceAtLeast(ms).coerceAtLeast(0L))
         positionMs = target
-        player.controls().setTime(target)
+        runVlc { player -> player.controls().setTime(target) }
     }
 
     fun seekRelative(deltaMs: Long) {
@@ -268,41 +333,59 @@ class VlcPlayerController(
     fun setVolumeLevel(level: Int) {
         val clamped = level.coerceIn(0, 150)
         volume = clamped
-        if (clamped > 0 && isMuted) {
-            isMuted = false
-            mediaPlayer?.audio()?.setMute(false)
+        val unmute = clamped > 0 && isMuted
+        if (unmute) isMuted = false
+        runVlc { player ->
+            if (unmute) player.audio().setMute(false)
+            player.audio().setVolume(clamped)
         }
-        mediaPlayer?.audio()?.setVolume(clamped)
     }
 
     fun toggleMute() {
-        isMuted = !isMuted
-        mediaPlayer?.audio()?.setMute(isMuted)
+        val next = !isMuted
+        isMuted = next
+        runVlc { player -> player.audio().setMute(next) }
     }
 
     fun setRate(rate: Float) {
         playbackRate = rate
         pendingRate = rate
-        mediaPlayer?.controls()?.setRate(rate)
+        runVlc { player -> player.controls().setRate(rate) }
     }
 
     fun stop() {
         pendingSeekMs = 0L
-        runCatching { mediaPlayer?.controls()?.stop() }
+        desiredPaused = false
         isPlaying = false
         isBuffering = false
         frame = null
         positionMs = 0L
         durationMs = 0L
+        runVlc { player -> player.controls().stop() }
     }
 
     override fun close() {
+        if (disposed) return
         disposed = true
-        runCatching { mediaPlayer?.controls()?.stop() }
-        runCatching { mediaPlayer?.release() }
-        runCatching { factory?.release() }
+        val mp = mediaPlayer
+        val f = factory
         mediaPlayer = null
         factory = null
+        // 绝不在 AWT EDT 主线程同步等待 libvlc 释放，避免关窗卡死
+        val cleanupThread =
+            Thread(
+                {
+                    runCatching { mp?.controls()?.stop() }
+                    runCatching { mp?.release() }
+                    runCatching { f?.release() }
+                    runCatching { vlcExecutor.shutdownNow() }
+                },
+                "hongguo-vlc-shutdown",
+            ).apply { isDaemon = true }
+        cleanupThread.start()
+        runCatching { cleanupThread.join(1200) }
+        runCatching { vlcExecutor.shutdown() }
+        runCatching { vlcExecutor.awaitTermination(300, TimeUnit.MILLISECONDS) }
     }
 
     companion object {

@@ -173,7 +173,13 @@ fun PlayerScreen(vm: DesktopViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (detail != null) {
                             Button(
-                                onClick = { vm.playSeries(detail, vm.playingEpisodeIndex, player.positionMs) },
+                                onClick = {
+                                    if (detail.episodes.isEmpty()) {
+                                        vm.playFromHistory(detail.series, vm.playingEpisodeIndex, player.positionMs)
+                                    } else {
+                                        vm.playSeries(detail, vm.playingEpisodeIndex, player.positionMs)
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = CinemaColors.Accent),
                             ) { Text("重试当前集") }
                         }

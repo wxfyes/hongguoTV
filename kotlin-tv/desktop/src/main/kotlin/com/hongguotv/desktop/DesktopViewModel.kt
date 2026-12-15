@@ -368,7 +368,7 @@ class DesktopViewModel : Closeable {
         detailLoading = true
         detailError = null
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { repo.detail(series.id) } }
+            val result = withContext(Dispatchers.IO) { runCatching { repo.detail(series) } }
             detailLoading = false
             result.onSuccess { detail ->
                 activeDetail = detail
@@ -453,6 +453,8 @@ class DesktopViewModel : Closeable {
     }
 
     fun playFromHistory(series: Series, episodeIndex: Int, positionMs: Long) {
+        playingDetail = Detail(series, emptyList())
+        playingEpisodeIndex = episodeIndex.coerceAtLeast(0)
         isPlayerVisible = true
         playerLoading = true
         playerError = null
@@ -460,7 +462,7 @@ class DesktopViewModel : Closeable {
         playJob?.cancel()
         playJob =
             scope.launch {
-                val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series.id) } }
+                val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series) } }
                 res.onSuccess { detail ->
                     playingDetail = detail
                     val idx = episodeIndex.coerceIn(0, detail.episodes.lastIndex.coerceAtLeast(0))
@@ -988,13 +990,17 @@ class DesktopViewModel : Closeable {
         }
     }
 
+    @Volatile private var closed = false
+
     override fun close() {
-        saveCurrentProgress(forceCloud = false)
+        if (closed) return
+        closed = true
+        runCatching { saveCurrentProgress(forceCloud = false) }
         qrPollJob?.cancel()
         playJob?.cancel()
         progressSyncJob?.cancel()
         scope.cancel()
-        player.close()
-        videoServer.close()
+        runCatching { videoServer.close() }
+        runCatching { player.close() }
     }
 }
