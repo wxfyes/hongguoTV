@@ -830,7 +830,7 @@ class DesktopViewModel : Closeable {
             val res = withContext(Dispatchers.IO) { runCatching { session.send(cleaned) } }
             loginBusy = false
             res.onSuccess { sent ->
-                loginStatus = "验证码已发送至 ${sent.target}，请输入验证码"
+                loginStatus = "验证码已发送至 ${sent.maskedMobile}，请输入验证码"
             }.onFailure { err ->
                 loginStatus = err.message ?: "发送验证码失败，建议改用扫码登录"
             }

@@ -85,7 +85,7 @@ jobs:
           path: desktop-dist/*
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
