@@ -839,25 +839,47 @@ constructor(
     fun detail(id: String): Detail = warmDetails.take(id) ?: fetchDetail(id)
 
     /**
-     * 已有剧集卡片元数据时的强兜底详情读取：
-     * 优先走官网详情页（补全最新元数据与预览列表），若官网触发 JS 挑战页（"页面没有内容数据"）
-     * 或临时不可用，则无缝降级直连官方 App 原生签名目录接口（不受网页 WAF 影响）。
+     * 已有剧集卡片元数据时的抗风控详情读取：
+     * 1. 先复用短时内存缓存（避免反复点同一部剧重复请求）；
+     * 2. 当已有标题/封面元数据时，优先直连官方 App 原生签名目录接口（完全绕开官网网页 JS WAF，
+     *    延迟更低且天然返回完整全集列表），仅在 App 目录不可用时才降级尝试官网网页；
+     * 3. 仅持 ID 缺少元数据时，先读官网网页，遇 WAF 挑战页再自动降级直连 App 目录接口。
      */
     fun detail(series: Series): Detail {
-        warmDetails.take(series.id)?.let { return it }
-        return try {
-            fetchDetail(series.id)
-        } catch (webErr: IOException) {
-            if (webErr is EpisodeDirectoryUnavailableException) throw webErr
-            val episodes =
-                try {
-                    directoryEpisodes(series.id, 0)
-                } catch (apiErr: IOException) {
-                    webErr.addSuppressed(apiErr)
-                    throw webErr
-                }
-            Detail(series, episodes)
+        warmDetails.take(series.id)?.let { cached ->
+            warmDetails.put(series.id, cached)
+            return cached
         }
+        val resolved =
+            if (series.title.isNotBlank()) {
+                try {
+                    Detail(series, directoryEpisodes(series.id, 0))
+                } catch (apiErr: IOException) {
+                    if (apiErr is EpisodeDirectoryUnavailableException) throw apiErr
+                    try {
+                        fetchDetail(series.id)
+                    } catch (webErr: IOException) {
+                        apiErr.addSuppressed(webErr)
+                        throw apiErr
+                    }
+                }
+            } else {
+                try {
+                    fetchDetail(series.id)
+                } catch (webErr: IOException) {
+                    if (webErr is EpisodeDirectoryUnavailableException) throw webErr
+                    val episodes =
+                        try {
+                            directoryEpisodes(series.id, 0)
+                        } catch (apiErr: IOException) {
+                            webErr.addSuppressed(apiErr)
+                            throw webErr
+                        }
+                    Detail(series, episodes)
+                }
+            }
+        warmDetails.put(series.id, resolved)
+        return resolved
     }
 
     private fun fetchDetail(id: String): Detail {

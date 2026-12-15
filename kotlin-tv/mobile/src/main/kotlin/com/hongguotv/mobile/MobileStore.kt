@@ -4,6 +4,7 @@ package com.hongguotv.mobile
 import android.content.Context
 import com.hongguotv.core.AccountCredentials
 import com.hongguotv.core.CloudProfile
+import com.hongguotv.core.PlayerDeviceStore
 import com.hongguotv.core.Series
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,10 +25,24 @@ data class MobileSettings(
     val danmakuEnabled: Boolean = true,
     val autoNextEpisode: Boolean = true,
     val fillPortraitScreen: Boolean = true,
+    val playbackRoute: String = "AUTO",
 )
 
 class MobileStore(context: Context) {
     private val prefs = context.getSharedPreferences("hongguo_mobile_store", Context.MODE_PRIVATE)
+    private val devicePrefs = context.getSharedPreferences("hongguo_mobile_device", Context.MODE_PRIVATE)
+
+    /** 持久化播放设备身份，与上游 TV 版 PreferencesPlayerDeviceStore 一致，重启后复用设备减少风控。 */
+    fun playerDeviceStore(): PlayerDeviceStore =
+        object : PlayerDeviceStore {
+            override fun load(): String? = devicePrefs.getString("player-device", null)
+
+            override fun save(value: String?) {
+                devicePrefs.edit().apply {
+                    if (value.isNullOrBlank()) remove("player-device") else putString("player-device", value)
+                }.apply()
+            }
+        }
 
     fun loadHistory(): List<MobileHistoryItem> {
         val raw = prefs.getString("history", null) ?: return emptyList()
@@ -131,6 +146,7 @@ class MobileStore(context: Context) {
                 danmakuEnabled = o.optBoolean("danmakuEnabled", true),
                 autoNextEpisode = o.optBoolean("autoNextEpisode", true),
                 fillPortraitScreen = o.optBoolean("fillPortraitScreen", true),
+                playbackRoute = o.optString("playbackRoute", "AUTO").ifBlank { "AUTO" },
             )
         }.getOrDefault(MobileSettings())
     }
@@ -143,6 +159,7 @@ class MobileStore(context: Context) {
                 .put("danmakuEnabled", s.danmakuEnabled)
                 .put("autoNextEpisode", s.autoNextEpisode)
                 .put("fillPortraitScreen", s.fillPortraitScreen)
+                .put("playbackRoute", s.playbackRoute)
         prefs.edit().putString("settings", o.toString()).apply()
     }
 }

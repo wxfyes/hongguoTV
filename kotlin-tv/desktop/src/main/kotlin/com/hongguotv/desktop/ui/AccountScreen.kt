@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hongguotv.core.PlaybackDeviceSession
+import com.hongguotv.core.PlaybackRouteTag
 import com.hongguotv.desktop.DesktopBuildConfig
 import com.hongguotv.desktop.DesktopViewModel
 import java.awt.Desktop
@@ -299,6 +301,31 @@ private fun SettingsPanel(vm: DesktopViewModel) {
                             text = if (q == 2160) "最高" else "${q}P",
                             selected = s.maxQuality == q,
                             onClick = { vm.updateSettings(s.copy(maxQuality = q)) },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("播放线路", color = CinemaColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlaybackRouteTag.entries.forEach { tag ->
+                        val healthSuffix =
+                            when (PlaybackDeviceSession.shared.routeHealthy(tag)) {
+                                true -> " ✓"
+                                false -> " ×"
+                                null -> ""
+                            }
+                        SelectablePill(
+                            text = tag.label + healthSuffix,
+                            selected = s.playbackRoute == tag.name,
+                            onClick = {
+                                vm.updateSettings(s.copy(playbackRoute = tag.name))
+                                vm.showToast("已切换播放线路：${tag.label}")
+                            },
                         )
                     }
                 }

@@ -16,6 +16,10 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.hongguotv.core.AccountCredentials
 import com.hongguotv.core.CloudAccountClient
 import com.hongguotv.core.CloudFavorite
@@ -30,6 +34,8 @@ import com.hongguotv.core.DiscoveryGroup
 import com.hongguotv.core.DiscoverySelection
 import com.hongguotv.core.EmptyPlaybackResponseException
 import com.hongguotv.core.PlaybackDeviceSession
+import com.hongguotv.core.PlaybackRoutePreference
+import com.hongguotv.core.PlaybackRouteTag
 import com.hongguotv.core.PublicComments
 import com.hongguotv.core.RankBoard
 import com.hongguotv.core.RankSnapshot
@@ -41,6 +47,7 @@ import com.hongguotv.core.StreamLadder
 import com.hongguotv.core.TimedComments
 import com.hongguotv.core.WebLogin
 import java.io.Closeable
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,8 +85,11 @@ data class MobileComment(
 class MobileViewModel(private val appContext: Context) : Closeable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    val store = MobileStore(appContext).also { s ->
+        // 与上游 TV 版看齐：先挂载设备持久化，再初始化仓库，避免每次冷启动重新注册设备
+        ContentRepository.deviceStore = s.playerDeviceStore()
+    }
     val repo = ContentRepository(playbackSession = PlaybackDeviceSession.shared)
-    val store = MobileStore(appContext)
     val cloudClient = CloudAccountClient(repo.http)
     val timedComments = TimedComments(repo.http)
     val publicComments = PublicComments(repo.http)
@@ -101,7 +111,11 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     var toastMessage by mutableStateOf<String?>(null)
 
     // --- 设置 ---
-    var settings by mutableStateOf(store.loadSettings())
+    var settings by mutableStateOf(
+        store.loadSettings().also { applyPlaybackRoute(it.playbackRoute) }
+    )
+    var cacheSizeText by mutableStateOf("计算中…")
+    var cacheClearing by mutableStateOf(false)
 
     // --- 推荐首页 ---
     var homeType by mutableStateOf(ContentType.SHORT)
@@ -217,6 +231,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         }
 
     init {
+        configureBoundedImageCache()
         exoPlayer.addListener(playerListener)
         exoPlayer.playbackParameters = PlaybackParameters(settings.playbackRate)
         store.loadAccount()?.let { (creds, prof) ->
@@ -226,8 +241,80 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         }
         loadHome(reset = true)
         startTicker()
+        refreshCacheSize()
         checkMobileUpdate(silent = true)
     }
+
+    /** 限制海报内存与磁盘缓存上限，长时间刷剧不占满内存不卡顿。 */
+    private fun configureBoundedImageCache() {
+        runCatching {
+            val loader =
+                ImageLoader.Builder(appContext)
+                    .memoryCache {
+                        MemoryCache.Builder(appContext).maxSizePercent(0.15).build()
+                    }
+                    .diskCache {
+                        DiskCache.Builder()
+                            .directory(File(appContext.cacheDir, "image_cache"))
+                            .maxSizeBytes(40L * 1024L * 1024L)
+                            .build()
+                    }
+                    .crossfade(false)
+                    .build()
+            Coil.setImageLoader(loader)
+        }
+    }
+
+    fun refreshCacheSize() {
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) { computeCacheBytes() }
+            cacheSizeText = formatBytes(bytes)
+        }
+    }
+
+    fun clearAppCache() {
+        if (cacheClearing) return
+        cacheClearing = true
+        scope.launch {
+            val freed =
+                withContext(Dispatchers.IO) {
+                    val before = computeCacheBytes()
+                    runCatching { Coil.imageLoader(appContext).memoryCache?.clear() }
+                    runCatching { Coil.imageLoader(appContext).shutdown() }
+                    deleteChildren(appContext.cacheDir)
+                    appContext.externalCacheDir?.let { deleteChildren(it) }
+                    configureBoundedImageCache()
+                    val after = computeCacheBytes()
+                    (before - after).coerceAtLeast(0L)
+                }
+            cacheClearing = false
+            cacheSizeText = formatBytes(withContext(Dispatchers.IO) { computeCacheBytes() })
+            showToast(if (freed > 0L) "已清理缓存，释放 ${formatBytes(freed)}" else "缓存已清空")
+        }
+    }
+
+    private fun computeCacheBytes(): Long {
+        fun dirSize(dir: File?): Long {
+            if (dir == null || !dir.exists()) return 0L
+            if (dir.isFile) return dir.length()
+            return dir.listFiles()?.sumOf { dirSize(it) } ?: 0L
+        }
+        return dirSize(appContext.cacheDir) + dirSize(appContext.externalCacheDir)
+    }
+
+    private fun deleteChildren(dir: File) {
+        if (!dir.exists() || !dir.isDirectory) return
+        dir.listFiles()?.forEach { child ->
+            runCatching { child.deleteRecursively() }
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String =
+        when {
+            bytes < 1024L -> "${bytes} B"
+            bytes < 1024L * 1024L -> "%.1f KB".format(bytes / 1024.0)
+            else -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
+        }
 
     fun showToast(msg: String) {
         toastJob?.cancel()
@@ -807,7 +894,13 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     fun updateSettings(next: MobileSettings) {
         settings = next
         store.saveSettings(next)
+        applyPlaybackRoute(next.playbackRoute)
         exoPlayer.playbackParameters = PlaybackParameters(next.playbackRate)
+    }
+
+    private fun applyPlaybackRoute(routeName: String) {
+        val tag = PlaybackRouteTag.entries.firstOrNull { it.name == routeName } ?: PlaybackRouteTag.AUTO
+        PlaybackRoutePreference.pinned = tag
     }
 
     // ==================== 登录与云端同步 ====================

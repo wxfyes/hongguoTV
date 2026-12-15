@@ -21,6 +21,8 @@ import com.hongguotv.core.DiscoveryGroup
 import com.hongguotv.core.DiscoverySelection
 import com.hongguotv.core.EmptyPlaybackResponseException
 import com.hongguotv.core.PlaybackDeviceSession
+import com.hongguotv.core.PlaybackRoutePreference
+import com.hongguotv.core.PlaybackRouteTag
 import com.hongguotv.core.PublicComments
 import com.hongguotv.core.RankBoard
 import com.hongguotv.core.RankSnapshot
@@ -68,8 +70,11 @@ data class CommentItem(
 class DesktopViewModel : Closeable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    val store = DesktopStore().also { s ->
+        // 与上游 TV 版看齐：先挂载本地设备持久化，再初始化仓库，避免每次启动重复注册设备
+        ContentRepository.deviceStore = s.playerDeviceStore()
+    }
     val repo = ContentRepository(playbackSession = PlaybackDeviceSession.shared)
-    val store = DesktopStore()
     val imageLoader = ImageLoader(repo.http)
     val videoServer = LocalVideoServer()
     val cloudClient = CloudAccountClient(repo.http)
@@ -94,7 +99,9 @@ class DesktopViewModel : Closeable {
     var toastMessage by mutableStateOf<String?>(null)
 
     // --- 设置 ---
-    var settings by mutableStateOf(store.loadSettings())
+    var settings by mutableStateOf(
+        store.loadSettings().also { applyPlaybackRoute(it.playbackRoute) }
+    )
 
     // --- 推荐首页 ---
     var homeType by mutableStateOf(ContentType.SHORT)
@@ -783,8 +790,14 @@ class DesktopViewModel : Closeable {
     fun updateSettings(next: DesktopSettings) {
         settings = next
         store.saveSettings(next)
+        applyPlaybackRoute(next.playbackRoute)
         player.setRate(next.playbackRate)
         player.setVolumeLevel(next.volume)
+    }
+
+    private fun applyPlaybackRoute(routeName: String) {
+        val tag = PlaybackRouteTag.entries.firstOrNull { it.name == routeName } ?: PlaybackRouteTag.AUTO
+        PlaybackRoutePreference.pinned = tag
     }
 
     // ==================== 红果账号扫码 / 短信登录与云端同步 ====================

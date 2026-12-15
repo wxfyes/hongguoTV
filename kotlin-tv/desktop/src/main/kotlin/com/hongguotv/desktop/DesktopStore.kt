@@ -3,6 +3,7 @@ package com.hongguotv.desktop
 
 import com.hongguotv.core.AccountCredentials
 import com.hongguotv.core.CloudProfile
+import com.hongguotv.core.PlayerDeviceStore
 import com.hongguotv.core.Series
 import java.io.File
 import org.json.JSONArray
@@ -25,6 +26,7 @@ data class DesktopSettings(
     val danmakuOpacity: Float = 0.85f,
     val autoNextEpisode: Boolean = true,
     val volume: Int = 100,
+    val playbackRoute: String = "AUTO",
 )
 
 /** 桌面端本地轻量 JSON 持久化存储（~/.hongguotv-desktop/）。 */
@@ -36,6 +38,26 @@ class DesktopStore(
     private val accountFile get() = File(dir, "account.json")
     private val settingsFile get() = File(dir, "settings.json")
     private val searchHistoryFile get() = File(dir, "search_history.json")
+    private val deviceFile get() = File(dir, "player_device.json")
+
+    /** 持久化播放设备身份，与上游 TV 版一致，重启后复用同一注册设备避免反复注册触发风控。 */
+    fun playerDeviceStore(): PlayerDeviceStore =
+        object : PlayerDeviceStore {
+            override fun load(): String? =
+                synchronized(this@DesktopStore) {
+                    if (!deviceFile.isFile) null
+                    else runCatching { deviceFile.readText(Charsets.UTF_8) }.getOrNull()
+                }
+
+            override fun save(value: String?) =
+                synchronized(this@DesktopStore) {
+                    if (value.isNullOrBlank()) {
+                        deviceFile.delete()
+                    } else {
+                        writeAtomic(deviceFile, value)
+                    }
+                }
+        }
 
     init {
         dir.mkdirs()
@@ -137,6 +159,7 @@ class DesktopStore(
                 danmakuOpacity = o.optDouble("danmakuOpacity", 0.85).toFloat().coerceIn(0.2f, 1.0f),
                 autoNextEpisode = o.optBoolean("autoNextEpisode", true),
                 volume = o.optInt("volume", 100).coerceIn(0, 150),
+                playbackRoute = o.optString("playbackRoute", "AUTO").ifBlank { "AUTO" },
             )
         }.getOrDefault(DesktopSettings())
     }
@@ -151,6 +174,7 @@ class DesktopStore(
                 .put("danmakuOpacity", settings.danmakuOpacity.toDouble())
                 .put("autoNextEpisode", settings.autoNextEpisode)
                 .put("volume", settings.volume)
+                .put("playbackRoute", settings.playbackRoute)
         writeAtomic(settingsFile, o.toString(2))
     }
 

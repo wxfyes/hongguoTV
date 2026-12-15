@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
@@ -41,6 +42,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +56,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hongguotv.core.PlaybackDeviceSession
+import com.hongguotv.core.PlaybackRouteTag
 import com.hongguotv.mobile.BuildConfig
 import com.hongguotv.mobile.MobileViewModel
 
@@ -222,6 +226,7 @@ private fun NeedMobileLogin(onLogin: () -> Unit) {
 @Composable
 private fun MobileSettingsPanel(vm: MobileViewModel) {
     val s = vm.settings
+    LaunchedEffect(Unit) { vm.refreshCacheSize() }
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -247,9 +252,67 @@ private fun MobileSettingsPanel(vm: MobileViewModel) {
                 }
             }
             Spacer(Modifier.height(10.dp))
+            Text("播放线路", color = MobileColors.TextPrimary, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PlaybackRouteTag.entries.forEach { tag ->
+                    val suffix =
+                        when (PlaybackDeviceSession.shared.routeHealthy(tag)) {
+                            true -> " ✓"
+                            false -> " ×"
+                            null -> ""
+                        }
+                    MobilePill(tag.label + suffix, selected = s.playbackRoute == tag.name) {
+                        vm.updateSettings(s.copy(playbackRoute = tag.name))
+                        vm.showToast("已切换线路：${tag.label}")
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             SettingToggle("开启滚动弹幕", s.danmakuEnabled) { vm.updateSettings(s.copy(danmakuEnabled = it)) }
             SettingToggle("播完自动连播下一集", s.autoNextEpisode) { vm.updateSettings(s.copy(autoNextEpisode = it)) }
             SettingToggle("竖屏短剧默认铺满屏幕", s.fillPortraitScreen) { vm.updateSettings(s.copy(fillPortraitScreen = it)) }
+        }
+
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MobileColors.Surface)
+                    .border(1.dp, MobileColors.Border, RoundedCornerShape(12.dp))
+                    .padding(16.dp),
+        ) {
+            Text("存储与缓存清理", color = MobileColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "图片缓存上限 40 MB（内存上限 15%），清理不影响登录、收藏与观看历史。",
+                color = MobileColors.TextMuted,
+                fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("当前缓存占用", color = MobileColors.TextSecondary, fontSize = 12.sp)
+                    Text(vm.cacheSizeText, color = MobileColors.Gold, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { vm.clearAppCache() },
+                    enabled = !vm.cacheClearing,
+                    border = BorderStroke(1.dp, MobileColors.Accent),
+                ) {
+                    Icon(
+                        Icons.Rounded.CleaningServices,
+                        contentDescription = null,
+                        tint = MobileColors.Accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (vm.cacheClearing) "清理中…" else "一键清理缓存", color = MobileColors.Accent)
+                }
+            }
         }
 
         Column(
