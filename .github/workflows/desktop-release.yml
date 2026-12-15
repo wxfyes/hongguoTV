@@ -11,7 +11,7 @@ on:
         default: '1.0.0'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: desktop-release-${{ github.ref }}
@@ -21,7 +21,34 @@ env:
   VLC_VERSION: '3.0.21'
 
 jobs:
+  prepare-release:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'desktop-v') && github.repository == 'wxfyes/hongguoTV'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure non-latest Desktop Release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="${TAG#desktop-v}"
+          NOTES=$(cat <<EOF
+          红果 TV 桌面版 v${VER}（Windows / macOS / Linux 原生独立客户端）
+
+          - 直接复用核心协议层（:core），支持推荐、分类筛选、4 榜单排行、搜索联想、剧集详情选集、相关季预约
+          - 内置 libvlc 解码引擎（支持 H.264 / H.265 硬件与软件解码，无需额外安装 VLC）与本地加密流解密代理
+          - 支持时间轴滚动弹幕、本集评论与剧评、清晰度切换、倍速、全屏与快捷键操作
+          - 支持红果扫码 / 短信登录，云端同步收藏、观看历史与预约
+          - 内置独立桌面版检查更新，与 Android TV 端 Release 完全隔离
+          EOF
+          )
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${{ github.repository }}" --latest=false \
+              --title "红果 TV 桌面版 v${VER}" --notes "$NOTES"
+          fi
+
   build-windows:
+    needs: [prepare-release]
+    if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -44,7 +71,6 @@ jobs:
             if ([string]::IsNullOrWhiteSpace($v)) { $v = "1.0.0" }
           }
           echo "version=$v" >> $env:GITHUB_OUTPUT
-          Write-Host "Resolved desktop version: $v"
       - name: Generate Windows icon (.ico)
         shell: pwsh
         run: |
@@ -81,7 +107,7 @@ jobs:
         env:
           HONGGUOTV_DESKTOP_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          .\kotlin-tv\gradlew.bat -p kotlin-tv :desktop:packageMsi :desktop:createDistributable --console=plain
+          .\kotlin-tv\gradlew.bat -p kotlin-tv :desktop:createDistributable :desktop:packageMsi --console=plain
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path desktop-dist | Out-Null
           $ver = $env:HONGGUOTV_DESKTOP_VERSION
@@ -91,12 +117,23 @@ jobs:
           $appDir = Get-ChildItem kotlin-tv/desktop/build/compose/binaries/main/app -Directory | Select-Object -First 1
           if (-not $appDir) { throw "Portable app directory not found" }
           Compress-Archive -Path "$($appDir.FullName)\*" -DestinationPath "desktop-dist/HongguoTV-Desktop-$ver-windows-x64-portable.zip" -Force
+      - name: Upload Windows assets to Release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'desktop-v') && github.repository == 'wxfyes/hongguoTV'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $files = Get-ChildItem desktop-dist -File | ForEach-Object { $_.FullName }
+          gh release upload $env:TAG --repo "${{ github.repository }}" @files --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
           path: desktop-dist/*
 
   build-linux:
+    needs: [prepare-release]
+    if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -115,7 +152,6 @@ jobs:
             v="${v:-1.0.0}"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "Resolved desktop version: $v"
       - name: Prepare icon and bundle Linux libvlc runtime (Strategy A)
         run: |
           sudo apt-get update -qq
@@ -144,12 +180,21 @@ jobs:
           cp "$deb" "desktop-dist/HongguoTV-Desktop-${ver}-linux-amd64.deb"
           app_dir="$(ls kotlin-tv/desktop/build/compose/binaries/main/app | head -n 1)"
           tar -czf "desktop-dist/HongguoTV-Desktop-${ver}-linux-amd64.tar.gz" -C kotlin-tv/desktop/build/compose/binaries/main/app "$app_dir"
+      - name: Upload Linux assets to Release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'desktop-v') && github.repository == 'wxfyes/hongguoTV'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$TAG" --repo "${{ github.repository }}" desktop-dist/* --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-linux
           path: desktop-dist/*
 
   build-macos:
+    needs: [prepare-release]
+    if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -168,7 +213,6 @@ jobs:
             v="${v:-1.0.0}"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "Resolved desktop version: $v"
       - name: Generate macOS icon (.icns)
         run: |
           mkdir -p kotlin-tv/desktop/icons "$RUNNER_TEMP/icon.iconset"
@@ -202,45 +246,14 @@ jobs:
           ver="$HONGGUOTV_DESKTOP_VERSION"
           dmg="$(ls kotlin-tv/desktop/build/compose/binaries/main/dmg/*.dmg | head -n 1)"
           cp "$dmg" "desktop-dist/HongguoTV-Desktop-${ver}-macos-arm64.dmg"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-macos
-          path: desktop-dist/*
-
-  publish-release:
-    needs: [build-windows, build-linux, build-macos]
-    if: always() && github.ref_type == 'tag' && startsWith(github.ref_name, 'desktop-v') && github.repository == 'wxfyes/hongguoTV' && (needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: desktop-*
-          path: all-dist
-          merge-multiple: true
-      - name: Generate SHA256SUMS and publish non-latest Desktop Release
+      - name: Upload macOS assets to Release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'desktop-v') && github.repository == 'wxfyes/hongguoTV'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          cd all-dist
-          ls -lh
-          sha256sum HongguoTV-Desktop-* > SHA256SUMS
-          VER="${TAG#desktop-v}"
-          NOTES=$(cat <<EOF
-          红果 TV 桌面版 v${VER}（Windows / macOS / Linux 原生独立客户端）
-
-          - 直接复用核心协议层（:core），支持推荐、分类筛选、4 榜单排行、搜索联想、剧集详情选集、相关季预约
-          - 内置 libvlc 解码引擎（支持 H.264 / H.265 硬件与软件解码，无需额外安装 VLC）与本地加密流解密代理
-          - 支持时间轴滚动弹幕、本集评论与剧评、清晰度切换、倍速、全屏与快捷键操作
-          - 支持红果扫码 / 短信登录，云端同步收藏、观看历史与预约
-          - 内置独立桌面版检查更新，与 Android TV 端 Release 完全隔离
-          EOF
-          )
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "${{ github.repository }}" * --clobber
-          else
-            gh release create "$TAG" --repo "${{ github.repository }}" --latest=false \
-              --title "红果 TV 桌面版 v${VER}" --notes "$NOTES" *
-          fi
+          gh release upload "$TAG" --repo "${{ github.repository }}" desktop-dist/* --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: desktop-dist/*

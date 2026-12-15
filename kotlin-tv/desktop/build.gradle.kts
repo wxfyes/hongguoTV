@@ -67,7 +67,7 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "HongguoTVDesktop"
             packageVersion = desktopVersion
-            description = "红果 TV 桌面版 — 跨平台原生短剧客户端"
+            description = "HongguoTV Desktop Native Client"
             vendor = "wxfyes"
             copyright = "GPL-3.0-only"
 
@@ -88,7 +88,7 @@ compose.desktop {
             )
 
             windows {
-                menuGroup = "红果 TV 桌面版"
+                menuGroup = "HongguoTV Desktop"
                 shortcut = true
                 dirChooser = true
                 perUserInstall = true
