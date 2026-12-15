@@ -36,3 +36,7 @@ keystore.properties
 .externalNativeBuild/
 /ios/Pods/
 /ios/build/
+
+# Desktop bundled VLC runtime and generated icons (assembled during build/CI)
+/kotlin-tv/desktop/resources/
+/kotlin-tv/desktop/icons/

@@ -1,0 +1,979 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package com.hongguotv.desktop
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import com.hongguotv.core.AccountCredentials
+import com.hongguotv.core.CloudAccountClient
+import com.hongguotv.core.CloudFavorite
+import com.hongguotv.core.CloudProfile
+import com.hongguotv.core.CloudProgress
+import com.hongguotv.core.CloudReservation
+import com.hongguotv.core.ContentRepository
+import com.hongguotv.core.ContentType
+import com.hongguotv.core.Detail
+import com.hongguotv.core.DiscoveryCursor
+import com.hongguotv.core.DiscoveryGroup
+import com.hongguotv.core.DiscoverySelection
+import com.hongguotv.core.PublicComments
+import com.hongguotv.core.RankBoard
+import com.hongguotv.core.RankSnapshot
+import com.hongguotv.core.RelatedWork
+import com.hongguotv.core.RemoteVideo
+import com.hongguotv.core.Rendition
+import com.hongguotv.core.Series
+import com.hongguotv.core.StreamLadder
+import com.hongguotv.core.TimedComments
+import com.hongguotv.core.WebLogin
+import java.io.Closeable
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class NavTab(val label: String) {
+    HOME("推荐"),
+    DISCOVER("分类"),
+    RANK("排行"),
+    SEARCH("搜索"),
+    ACCOUNT("我的"),
+}
+
+data class DanmakuItem(
+    val id: String,
+    val text: String,
+    val timeMs: Long,
+    val track: Int,
+)
+
+data class CommentItem(
+    val id: String,
+    val author: String,
+    val content: String,
+    val likes: Long,
+    val rating: Double,
+)
+
+class DesktopViewModel : Closeable {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    val repo = ContentRepository()
+    val store = DesktopStore()
+    val imageLoader = ImageLoader(repo.http)
+    val videoServer = LocalVideoServer()
+    val cloudClient = CloudAccountClient(repo.http)
+    val timedComments = TimedComments(repo.http)
+    val publicComments = PublicComments(repo.http)
+    val updater = DesktopUpdater(repo.http)
+
+    val player =
+        VlcPlayerController(
+            onFinished = { onPlaybackFinished() },
+            onError = { msg -> onPlaybackError(msg) },
+        )
+
+    // --- 导航与全局状态 ---
+    var currentTab by mutableStateOf(NavTab.HOME)
+    var activeDetail by mutableStateOf<Detail?>(null)
+    var activeRelated by mutableStateOf<List<RelatedWork>>(emptyList())
+    var detailLoading by mutableStateOf(false)
+    var detailError by mutableStateOf<String?>(null)
+    var isPlayerVisible by mutableStateOf(false)
+    var isFullscreen by mutableStateOf(false)
+    var toastMessage by mutableStateOf<String?>(null)
+
+    // --- 设置 ---
+    var settings by mutableStateOf(store.loadSettings())
+
+    // --- 推荐首页 ---
+    var homeType by mutableStateOf(ContentType.SHORT)
+    var homeItems by mutableStateOf<List<Series>>(emptyList())
+    var homePage by mutableIntStateOf(1)
+    var homeHasMore by mutableStateOf(true)
+    var homeLoading by mutableStateOf(false)
+    var homeError by mutableStateOf<String?>(null)
+
+    // --- 分类筛选 ---
+    var discoverSelection by mutableStateOf(DiscoverySelection())
+    var discoverGroups by mutableStateOf<List<DiscoveryGroup>>(emptyList())
+    var discoverItems by mutableStateOf<List<Series>>(emptyList())
+    var discoverNext by mutableStateOf<DiscoveryCursor?>(null)
+    var discoverLoading by mutableStateOf(false)
+    var discoverError by mutableStateOf<String?>(null)
+
+    // --- 排行榜 ---
+    var rankBoard by mutableStateOf(RankBoard.ALL)
+    var rankTopic by mutableStateOf("")
+    var rankSnapshots by mutableStateOf<Map<RankBoard, RankSnapshot>>(emptyMap())
+    var rankLoading by mutableStateOf(false)
+    var rankError by mutableStateOf<String?>(null)
+
+    // --- 搜索 ---
+    var searchQuery by mutableStateOf("")
+    var searchType by mutableStateOf(ContentType.SHORT)
+    var searchSuggestions by mutableStateOf<List<String>>(emptyList())
+    var searchHistory by mutableStateOf(store.loadSearchHistory())
+    var searchItems by mutableStateOf<List<Series>>(emptyList())
+    var searchPage by mutableIntStateOf(1)
+    var searchHasMore by mutableStateOf(false)
+    var searchLoading by mutableStateOf(false)
+    var searchError by mutableStateOf<String?>(null)
+    var hasSearched by mutableStateOf(false)
+
+    // --- 播放状态 ---
+    var playingDetail by mutableStateOf<Detail?>(null)
+    var playingEpisodeIndex by mutableIntStateOf(0)
+    var playingLadder by mutableStateOf<StreamLadder?>(null)
+    var playingRendition by mutableStateOf<Rendition?>(null)
+    var playerLoading by mutableStateOf(false)
+    var playerStatusText by mutableStateOf("")
+    var playerError by mutableStateOf<String?>(null)
+
+    // --- 弹幕与评论 ---
+    var danmakuItems by mutableStateOf<List<DanmakuItem>>(emptyList())
+    var episodeComments by mutableStateOf<List<CommentItem>>(emptyList())
+    var seriesReviews by mutableStateOf<List<CommentItem>>(emptyList())
+    var commentsLoading by mutableStateOf(false)
+    var commentsRating by mutableStateOf(0.0)
+    private var loadedDanmakuUntilMs = 0L
+    private var danmakuLoading = false
+
+    // --- 本机历史与收藏 ---
+    var localHistory by mutableStateOf(store.loadHistory())
+    var localFavorites by mutableStateOf(store.loadFavorites())
+
+    // --- 红果云端账号 ---
+    var credentials by mutableStateOf<AccountCredentials?>(null)
+    var cloudProfile by mutableStateOf<CloudProfile?>(null)
+    var cloudHistory by mutableStateOf<List<CloudProgress>>(emptyList())
+    var cloudFavorites by mutableStateOf<List<CloudFavorite>>(emptyList())
+    var cloudOnlineReservations by mutableStateOf<List<CloudReservation>>(emptyList())
+    var cloudUpcomingReservations by mutableStateOf<List<CloudReservation>>(emptyList())
+    var cloudLoading by mutableStateOf(false)
+    var cloudError by mutableStateOf<String?>(null)
+
+    // --- 扫码/短信登录弹窗 ---
+    var showLoginDialog by mutableStateOf(false)
+    var qrImage by mutableStateOf<ImageBitmap?>(null)
+    var loginStatus by mutableStateOf("")
+    var loginBusy by mutableStateOf(false)
+    private var webLogin: WebLogin? = null
+    private var qrPollJob: Job? = null
+
+    // --- 桌面端检查更新 ---
+    var updateInfo by mutableStateOf<DesktopReleaseInfo?>(null)
+    var updateStatus by mutableStateOf("当前版本 v${DesktopBuildConfig.VERSION}")
+    var updateChecking by mutableStateOf(false)
+
+    private var playJob: Job? = null
+    private var progressSyncJob: Job? = null
+    private var suggestionJob: Job? = null
+    private var toastJob: Job? = null
+    private var lastCloudUploadMs by mutableLongStateOf(0L)
+
+    init {
+        player.setVolumeLevel(settings.volume)
+        player.setRate(settings.playbackRate)
+        store.loadAccount()?.let { (creds, prof) ->
+            credentials = creds
+            cloudProfile = prof
+            refreshCloudData()
+        }
+        loadHome(reset = true)
+        startProgressRecorder()
+        checkDesktopUpdate(silent = true)
+    }
+
+    fun showToast(msg: String) {
+        toastJob?.cancel()
+        toastMessage = msg
+        toastJob =
+            scope.launch {
+                delay(2800)
+                if (toastMessage == msg) toastMessage = null
+            }
+    }
+
+    fun selectTab(tab: NavTab) {
+        currentTab = tab
+        activeDetail = null
+        when (tab) {
+            NavTab.HOME -> if (homeItems.isEmpty() && !homeLoading) loadHome(reset = true)
+            NavTab.DISCOVER -> if (discoverItems.isEmpty() && !discoverLoading) loadDiscover(reset = true)
+            NavTab.RANK -> if (rankSnapshots[rankBoard] == null && !rankLoading) loadRank(rankBoard)
+            NavTab.ACCOUNT -> if (credentials != null && cloudHistory.isEmpty() && !cloudLoading) refreshCloudData()
+            NavTab.SEARCH -> Unit
+        }
+    }
+
+    // ==================== 首页推荐 ====================
+
+    fun switchHomeType(type: ContentType) {
+        if (homeType == type && homeItems.isNotEmpty()) return
+        homeType = type
+        loadHome(reset = true)
+    }
+
+    fun loadHome(reset: Boolean = false) {
+        if (homeLoading) return
+        val nextPage = if (reset) 1 else homePage + 1
+        homeLoading = true
+        homeError = null
+        val type = homeType
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { repo.home(nextPage, type) } }
+            homeLoading = false
+            result.onSuccess { page ->
+                homePage = nextPage
+                homeHasMore = page.hasMore
+                homeItems = if (reset) page.items else (homeItems + page.items).distinctBy { it.id }
+            }.onFailure { err ->
+                homeError = err.message ?: "加载推荐失败"
+            }
+        }
+    }
+
+    // ==================== 分类筛选 ====================
+
+    fun chooseDiscoverFilter(type: String, id: String) {
+        discoverSelection = discoverSelection.choose(type, id)
+        loadDiscover(reset = true)
+    }
+
+    fun loadDiscover(reset: Boolean = false) {
+        if (discoverLoading) return
+        val cursor = if (reset) null else discoverNext
+        if (!reset && cursor == null) return
+        discoverLoading = true
+        discoverError = null
+        val sel = discoverSelection
+        scope.launch {
+            val result =
+                withContext(Dispatchers.IO) {
+                    runCatching { repo.filteredDiscovery(sel, cursor) }
+                }
+            discoverLoading = false
+            result.onSuccess { page ->
+                if (page.groups.isNotEmpty()) discoverGroups = page.groups
+                discoverNext = page.next
+                discoverItems =
+                    if (reset) page.items else (discoverItems + page.items).distinctBy { it.id }
+            }.onFailure { err ->
+                discoverError = err.message ?: "加载分类失败"
+            }
+        }
+    }
+
+    // ==================== 排行榜 ====================
+
+    fun selectRankBoard(board: RankBoard) {
+        rankBoard = board
+        rankTopic = ""
+        if (rankSnapshots[board] == null) loadRank(board)
+    }
+
+    fun loadRank(board: RankBoard = rankBoard, force: Boolean = false) {
+        if (rankLoading) return
+        if (!force && rankSnapshots[board] != null) return
+        rankLoading = true
+        rankError = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { repo.rankSnapshot(board) } }
+            rankLoading = false
+            result.onSuccess { snap ->
+                rankSnapshots = rankSnapshots + (board to snap)
+            }.onFailure { err ->
+                rankError = err.message ?: "加载排行榜失败"
+            }
+        }
+    }
+
+    // ==================== 搜索 ====================
+
+    fun onSearchQueryChange(q: String) {
+        searchQuery = q
+        suggestionJob?.cancel()
+        val trimmed = q.trim()
+        if (trimmed.isEmpty()) {
+            searchSuggestions = emptyList()
+            return
+        }
+        suggestionJob =
+            scope.launch {
+                delay(260)
+                val list =
+                    withContext(Dispatchers.IO) {
+                        runCatching { repo.searchSuggestions(trimmed) }.getOrDefault(emptyList())
+                    }
+                if (searchQuery.trim() == trimmed) searchSuggestions = list
+            }
+    }
+
+    fun executeSearch(keyword: String = searchQuery, reset: Boolean = true) {
+        val q = keyword.trim()
+        if (q.isEmpty() || searchLoading) return
+        searchQuery = q
+        searchSuggestions = emptyList()
+        hasSearched = true
+        if (reset) {
+            val updated = (listOf(q) + searchHistory.filterNot { it == q }).take(16)
+            searchHistory = updated
+            store.saveSearchHistory(updated)
+        }
+        val nextPage = if (reset) 1 else searchPage + 1
+        searchLoading = true
+        searchError = null
+        val type = searchType
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { repo.search(q, nextPage, type) } }
+            searchLoading = false
+            result.onSuccess { page ->
+                searchPage = nextPage
+                searchHasMore = page.hasMore
+                searchItems = if (reset) page.items else (searchItems + page.items).distinctBy { it.id }
+            }.onFailure { err ->
+                searchError = err.message ?: "搜索失败"
+            }
+        }
+    }
+
+    fun clearSearchHistory() {
+        searchHistory = emptyList()
+        store.saveSearchHistory(emptyList())
+    }
+
+    // ==================== 详情与收藏 ====================
+
+    fun openDetail(series: Series) {
+        activeDetail = Detail(series, emptyList())
+        activeRelated = emptyList()
+        detailLoading = true
+        detailError = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { repo.detail(series.id) } }
+            detailLoading = false
+            result.onSuccess { detail ->
+                activeDetail = detail
+                // 异步拉取相关季/作品
+                launch {
+                    val rel =
+                        withContext(Dispatchers.IO) {
+                            runCatching { repo.related(series.id) }.getOrDefault(emptyList())
+                        }
+                    if (activeDetail?.series?.id == series.id) activeRelated = rel
+                }
+            }.onFailure { err ->
+                detailError = err.message ?: "加载详情失败"
+            }
+        }
+    }
+
+    fun closeDetail() {
+        activeDetail = null
+        detailError = null
+    }
+
+    fun isFavorite(seriesId: String): Boolean =
+        localFavorites.any { it.id == seriesId } ||
+            cloudFavorites.any { it.series.id == seriesId }
+
+    fun toggleFavorite(series: Series) {
+        val currentlyFav = isFavorite(series.id)
+        val nextLocal =
+            if (currentlyFav) localFavorites.filterNot { it.id == series.id }
+            else listOf(series) + localFavorites.filterNot { it.id == series.id }
+        localFavorites = nextLocal
+        store.saveFavorites(nextLocal)
+        showToast(if (currentlyFav) "已取消收藏" else "已加入收藏")
+
+        val creds = credentials ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { cloudClient.setFavorite(creds, series.id, !currentlyFav) }
+            }.onSuccess {
+                refreshCloudFavoritesOnly()
+            }
+        }
+    }
+
+    fun reserveRelatedWork(work: RelatedWork) {
+        val creds = credentials
+        if (creds == null) {
+            showToast("请先登录红果账号后再预约")
+            openLoginDialog()
+            return
+        }
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { cloudClient.reserve(creds, work) } }
+            res.onSuccess {
+                showToast("已预约《${work.series.title}》")
+                refreshCloudData()
+            }.onFailure { showToast("预约失败：${it.message}") }
+        }
+    }
+
+    // ==================== 播放、清晰度、弹幕、评论 ====================
+
+    fun playSeries(detail: Detail, episodeIndex: Int = 0, resumePositionMs: Long? = null) {
+        if (detail.episodes.isEmpty()) {
+            showToast("该剧暂无可播分集")
+            return
+        }
+        val idx = episodeIndex.coerceIn(0, detail.episodes.lastIndex)
+        val startMs =
+            resumePositionMs
+                ?: localHistory
+                    .firstOrNull { it.series.id == detail.series.id && it.episodeIndex == idx }
+                    ?.positionMs
+                    ?.takeIf { it > 2000L }
+                ?: 0L
+
+        playingDetail = detail
+        playingEpisodeIndex = idx
+        isPlayerVisible = true
+        startEpisodePlayback(detail, idx, startMs, preferredQuality = settings.maxQuality)
+    }
+
+    fun playFromHistory(series: Series, episodeIndex: Int, positionMs: Long) {
+        isPlayerVisible = true
+        playerLoading = true
+        playerError = null
+        playerStatusText = "正在加载《${series.title}》分集目录…"
+        playJob?.cancel()
+        playJob =
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series.id) } }
+                res.onSuccess { detail ->
+                    playingDetail = detail
+                    val idx = episodeIndex.coerceIn(0, detail.episodes.lastIndex.coerceAtLeast(0))
+                    playingEpisodeIndex = idx
+                    startEpisodePlayback(detail, idx, positionMs, preferredQuality = settings.maxQuality)
+                }.onFailure { err ->
+                    playerLoading = false
+                    playerError = err.message ?: "读取分集信息失败"
+                }
+            }
+    }
+
+    private fun startEpisodePlayback(
+        detail: Detail,
+        episodeIndex: Int,
+        startPosMs: Long,
+        preferredQuality: Int,
+    ) {
+        val episodeId = detail.episodes.getOrNull(episodeIndex) ?: return
+        playJob?.cancel()
+        player.stop()
+        videoServer.unmount()
+
+        playerLoading = true
+        playerError = null
+        playerStatusText = "正在解析第 ${episodeIndex + 1} 集片源…"
+        danmakuItems = emptyList()
+        episodeComments = emptyList()
+        loadedDanmakuUntilMs = 0L
+        danmakuLoading = false
+
+        val ahead = detail.episodes.drop(episodeIndex + 1).take(3)
+        playJob =
+            scope.launch {
+                if (!player.isAvailable) {
+                    playerLoading = false
+                    playerError = player.runtimeError ?: "VLC 播放器引擎不可用"
+                    return@launch
+                }
+
+                val ladderResult =
+                    withContext(Dispatchers.IO) {
+                        runCatching { repo.streamLadder(episodeId, ahead, false) }
+                    }
+                val ladder =
+                    ladderResult.getOrElse { err ->
+                        playerLoading = false
+                        playerError = err.message ?: "获取视频播放地址失败"
+                        return@launch
+                    }
+                playingLadder = ladder
+                val candidates =
+                    (ladder.qualityUpgrades + ladder.playbackOrder(preferredQuality) + ladder.renditions)
+                        .distinctBy { "${it.quality}-${it.codec}-${it.url}" }
+                if (candidates.isEmpty()) {
+                    playerLoading = false
+                    playerError = "未找到可用的视频清晰度流"
+                    return@launch
+                }
+
+                var preparedVideo: RemoteVideo? = null
+                var chosen: Rendition? = null
+                var lastErr: Throwable? = null
+                for (rendition in candidates.take(4)) {
+                    playerStatusText = "正在解密并缓冲 ${if (rendition.quality > 0) "${rendition.quality}P" else "默认"} 流…"
+                    val prep =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                RemoteVideo(repo.http, rendition.toStreamInfo()).prepare()
+                            }
+                        }
+                    if (prep.isSuccess) {
+                        preparedVideo = prep.getOrThrow()
+                        chosen = rendition
+                        break
+                    } else {
+                        lastErr = prep.exceptionOrNull()
+                    }
+                }
+
+                if (preparedVideo == null || chosen == null) {
+                    playerLoading = false
+                    playerError = lastErr?.message ?: "视频流解密或缓冲失败，请重试"
+                    return@launch
+                }
+
+                playingRendition = chosen
+                val localUrl = videoServer.mount(preparedVideo)
+                playerLoading = false
+                playerStatusText = ""
+                player.play(localUrl, startPosMs, settings.playbackRate)
+
+                // 异步拉取本集公开评论与首段弹幕
+                loadEpisodeComments(detail.series.id, episodeId)
+            }
+    }
+
+    fun switchRendition(rendition: Rendition) {
+        val detail = playingDetail ?: return
+        val currentPos = player.positionMs
+        updateSettings(settings.copy(maxQuality = rendition.quality.takeIf { it > 0 } ?: 1080))
+        playJob?.cancel()
+        player.stop()
+        videoServer.unmount()
+        playerLoading = true
+        playerError = null
+        playerStatusText = "正在切换至 ${if (rendition.quality > 0) "${rendition.quality}P" else "自动"}…"
+        playJob =
+            scope.launch {
+                val prep =
+                    withContext(Dispatchers.IO) {
+                        runCatching { RemoteVideo(repo.http, rendition.toStreamInfo()).prepare() }
+                    }
+                prep.onSuccess { video ->
+                    playingRendition = rendition
+                    val localUrl = videoServer.mount(video)
+                    playerLoading = false
+                    playerStatusText = ""
+                    player.play(localUrl, currentPos, settings.playbackRate)
+                }.onFailure { err ->
+                    playerLoading = false
+                    playerError = "切换清晰度失败：${err.message}"
+                    showToast("切换失败，正在重试当前集")
+                    startEpisodePlayback(detail, playingEpisodeIndex, currentPos, settings.maxQuality)
+                }
+            }
+    }
+
+    fun playNextEpisode() {
+        val detail = playingDetail ?: return
+        if (playingEpisodeIndex + 1 < detail.episodes.size) {
+            saveCurrentProgress(forceCloud = true)
+            playingEpisodeIndex += 1
+            startEpisodePlayback(detail, playingEpisodeIndex, 0L, settings.maxQuality)
+        } else {
+            showToast("已是最后一集")
+        }
+    }
+
+    fun playPreviousEpisode() {
+        val detail = playingDetail ?: return
+        if (playingEpisodeIndex > 0) {
+            saveCurrentProgress(forceCloud = true)
+            playingEpisodeIndex -= 1
+            startEpisodePlayback(detail, playingEpisodeIndex, 0L, settings.maxQuality)
+        } else {
+            showToast("已是第 1 集")
+        }
+    }
+
+    fun closePlayer() {
+        saveCurrentProgress(forceCloud = true)
+        playJob?.cancel()
+        player.stop()
+        videoServer.unmount()
+        isPlayerVisible = false
+        isFullscreen = false
+        playerError = null
+    }
+
+    private fun onPlaybackFinished() {
+        saveCurrentProgress(forceCloud = true)
+        val detail = playingDetail ?: return
+        if (settings.autoNextEpisode && playingEpisodeIndex + 1 < detail.episodes.size) {
+            playingEpisodeIndex += 1
+            startEpisodePlayback(detail, playingEpisodeIndex, 0L, settings.maxQuality)
+        } else {
+            showToast("本剧已播放完毕")
+        }
+    }
+
+    private fun onPlaybackError(msg: String) {
+        playerError = msg
+    }
+
+    private fun loadEpisodeComments(seriesId: String, episodeId: String) {
+        commentsLoading = true
+        scope.launch {
+            val res =
+                withContext(Dispatchers.IO) {
+                    runCatching { publicComments.read(seriesId, episodeId) }
+                }
+            commentsLoading = false
+            res.onSuccess { json ->
+                commentsRating = json.optDouble("rating", 0.0)
+                episodeComments = parseCommentList(json.optJSONObject("comments"))
+                seriesReviews = parseCommentList(json.optJSONObject("reviews"))
+            }
+        }
+    }
+
+    private fun parseCommentList(node: org.json.JSONObject?): List<CommentItem> {
+        val arr = node?.optJSONArray("items") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            CommentItem(
+                id = o.optString("id"),
+                author = o.optString("author").ifBlank { "匿名观众" },
+                content = o.optString("content"),
+                likes = o.optLong("likes", 0L),
+                rating = o.optDouble("rating", 0.0),
+            )
+        }
+    }
+
+    private fun maybeFetchDanmaku() {
+        if (!isPlayerVisible || !settings.danmakuEnabled || danmakuLoading) return
+        val detail = playingDetail ?: return
+        val epId = detail.episodes.getOrNull(playingEpisodeIndex) ?: return
+        val dur = player.durationMs
+        if (dur <= 1000L) return
+        val pos = player.positionMs
+        if (loadedDanmakuUntilMs >= dur) return
+        if (loadedDanmakuUntilMs > 0L && pos + 15_000L < loadedDanmakuUntilMs) return
+
+        val start = if (loadedDanmakuUntilMs > 0L) loadedDanmakuUntilMs else 0L
+        if (start >= dur) return
+        danmakuLoading = true
+        scope.launch {
+            val res =
+                withContext(Dispatchers.IO) {
+                    runCatching { timedComments.read(detail.series.id, epId, start, dur) }
+                }
+            danmakuLoading = false
+            res.onSuccess { json ->
+                if (playingDetail?.series?.id != detail.series.id) return@onSuccess
+                val nextMs = json.optLong("nextMS", dur)
+                loadedDanmakuUntilMs = maxOf(loadedDanmakuUntilMs, nextMs)
+                val arr = json.optJSONArray("items") ?: return@onSuccess
+                val existing = danmakuItems.map { it.id }.toHashSet()
+                val added = mutableListOf<DanmakuItem>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    if (id.isBlank() || !existing.add(id)) continue
+                    val text = o.optString("text")
+                    val time = o.optLong("timeMS", 0L)
+                    added += DanmakuItem(id, text, time, (id.hashCode() and 0x7fffffff) % 6)
+                }
+                if (added.isNotEmpty()) {
+                    danmakuItems = (danmakuItems + added).sortedBy { it.timeMs }
+                }
+            }
+        }
+    }
+
+    private fun startProgressRecorder() {
+        progressSyncJob?.cancel()
+        progressSyncJob =
+            scope.launch {
+                while (isActive) {
+                    delay(3000)
+                    if (isPlayerVisible && player.isPlaying) {
+                        maybeFetchDanmaku()
+                        saveCurrentProgress(forceCloud = false)
+                    }
+                }
+            }
+    }
+
+    private fun saveCurrentProgress(forceCloud: Boolean) {
+        val detail = playingDetail ?: return
+        val epId = detail.episodes.getOrNull(playingEpisodeIndex) ?: return
+        val pos = player.positionMs
+        val dur = player.durationMs
+        if (pos <= 1000L && !forceCloud) return
+
+        val now = System.currentTimeMillis()
+        val entry =
+            LocalHistoryItem(
+                series = detail.series,
+                episodeIndex = playingEpisodeIndex,
+                episodeId = epId,
+                positionMs = pos,
+                durationMs = dur,
+                episodeCount = detail.episodes.size,
+                updatedAt = now,
+            )
+        val next = (listOf(entry) + localHistory.filterNot { it.series.id == detail.series.id }).take(100)
+        localHistory = next
+        store.saveHistory(next)
+
+        val creds = credentials ?: return
+        if (forceCloud || now - lastCloudUploadMs > 25_000L) {
+            lastCloudUploadMs = now
+            val progress =
+                CloudProgress(
+                    series = detail.series,
+                    episodeId = epId,
+                    episodeIndex = playingEpisodeIndex,
+                    position = pos,
+                    duration = dur,
+                    updatedAt = now,
+                    episodeCount = detail.episodes.size,
+                )
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { cloudClient.upload(creds, progress, detail.episodes.size) }
+                }
+            }
+        }
+    }
+
+    // ==================== 设置更新 ====================
+
+    fun updateSettings(next: DesktopSettings) {
+        settings = next
+        store.saveSettings(next)
+        player.setRate(next.playbackRate)
+        player.setVolumeLevel(next.volume)
+    }
+
+    // ==================== 红果账号扫码 / 短信登录与云端同步 ====================
+
+    fun openLoginDialog() {
+        showLoginDialog = true
+        startQrLogin()
+    }
+
+    fun closeLoginDialog() {
+        showLoginDialog = false
+        qrPollJob?.cancel()
+        webLogin?.cancel()
+        webLogin = null
+        qrImage = null
+        loginStatus = ""
+        loginBusy = false
+    }
+
+    fun startQrLogin() {
+        qrPollJob?.cancel()
+        webLogin?.cancel()
+        val session = WebLogin(repo.http)
+        webLogin = session
+        qrImage = null
+        loginBusy = true
+        loginStatus = "正在获取红果扫码二维码…"
+        qrPollJob =
+            scope.launch {
+                val qrRes = withContext(Dispatchers.IO) { runCatching { session.qr() } }
+                loginBusy = false
+                val qr =
+                    qrRes.getOrElse { err ->
+                        loginStatus = "获取二维码失败：${err.message}"
+                        return@launch
+                    }
+                qrImage = imageLoader.decodeBytes(qr.image)
+                loginStatus = "请打开手机「红果短剧」App 扫一扫确认登录"
+                while (isActive && showLoginDialog) {
+                    delay(2000)
+                    val pollRes = withContext(Dispatchers.IO) { runCatching { session.poll() } }
+                    pollRes.onSuccess { done ->
+                        if (done) {
+                            finishLogin(session)
+                            return@launch
+                        }
+                    }.onFailure { err ->
+                        loginStatus = err.message ?: "二维码已失效，请点击刷新"
+                        return@launch
+                    }
+                }
+            }
+    }
+
+    fun sendSmsCode(mobile: String) {
+        val cleaned = mobile.trim()
+        if (cleaned.length < 11) {
+            loginStatus = "请输入正确的 11 位手机号"
+            return
+        }
+        qrPollJob?.cancel()
+        val session = webLogin ?: WebLogin(repo.http).also { webLogin = it }
+        loginBusy = true
+        loginStatus = "正在发送短信验证码…"
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { session.send(cleaned) } }
+            loginBusy = false
+            res.onSuccess { sent ->
+                loginStatus = "验证码已发送至 ${sent.target}，请输入验证码"
+            }.onFailure { err ->
+                loginStatus = err.message ?: "发送验证码失败，建议改用扫码登录"
+            }
+        }
+    }
+
+    fun verifySmsCode(code: String) {
+        val session = webLogin
+        if (session == null) {
+            loginStatus = "请先发送验证码"
+            return
+        }
+        loginBusy = true
+        loginStatus = "正在验证登录…"
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { session.verify(code.trim()) } }
+            loginBusy = false
+            res.onSuccess { creds ->
+                applyCredentials(creds)
+            }.onFailure { err ->
+                loginStatus = err.message ?: "验证码登录失败"
+            }
+        }
+    }
+
+    private suspend fun finishLogin(session: WebLogin) {
+        loginBusy = true
+        loginStatus = "扫码已确认，正在拉取红果账号资料…"
+        val credRes = withContext(Dispatchers.IO) { runCatching { session.credentials() } }
+        loginBusy = false
+        credRes.onSuccess { creds ->
+            applyCredentials(creds)
+        }.onFailure { err ->
+            loginStatus = err.message ?: "获取登录态失败"
+        }
+    }
+
+    private suspend fun applyCredentials(creds: AccountCredentials) {
+        val profRes = withContext(Dispatchers.IO) { runCatching { cloudClient.profile(creds) } }
+        profRes.onSuccess { profile ->
+            credentials = creds
+            cloudProfile = profile
+            store.saveAccount(creds, profile)
+            closeLoginDialog()
+            showToast("登录成功：${profile.nickname}")
+            refreshCloudData()
+        }.onFailure { err ->
+            loginStatus = err.message ?: "获取账号资料失败"
+        }
+    }
+
+    fun logout() {
+        credentials = null
+        cloudProfile = null
+        cloudHistory = emptyList()
+        cloudFavorites = emptyList()
+        cloudOnlineReservations = emptyList()
+        cloudUpcomingReservations = emptyList()
+        store.saveAccount(null, null)
+        showToast("已退出红果账号")
+    }
+
+    fun refreshCloudData() {
+        val creds = credentials ?: return
+        if (cloudLoading) return
+        cloudLoading = true
+        cloudError = null
+        scope.launch {
+            val res =
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val profile = cloudClient.profile(creds)
+                        val hist = runCatching { cloudClient.history(creds) }.getOrDefault(emptyList())
+                        val favs = runCatching { cloudClient.favorites(creds) }.getOrDefault(emptyList())
+                        val online = runCatching { cloudClient.reservations(creds, true) }.getOrDefault(emptyList())
+                        val upcoming = runCatching { cloudClient.reservations(creds, false) }.getOrDefault(emptyList())
+                        CloudSnapshot(profile, hist, favs, online, upcoming)
+                    }
+                }
+            cloudLoading = false
+            res.onSuccess { snap ->
+                cloudProfile = snap.profile
+                cloudHistory = snap.history
+                cloudFavorites = snap.favorites
+                cloudOnlineReservations = snap.online
+                cloudUpcomingReservations = snap.upcoming
+                store.saveAccount(creds, snap.profile)
+            }.onFailure { err ->
+                cloudError = err.message ?: "云端同步失败"
+            }
+        }
+    }
+
+    private fun refreshCloudFavoritesOnly() {
+        val creds = credentials ?: return
+        scope.launch {
+            val favs =
+                withContext(Dispatchers.IO) {
+                    runCatching { cloudClient.favorites(creds) }.getOrNull()
+                }
+            if (favs != null) cloudFavorites = favs
+        }
+    }
+
+    private data class CloudSnapshot(
+        val profile: CloudProfile,
+        val history: List<CloudProgress>,
+        val favorites: List<CloudFavorite>,
+        val online: List<CloudReservation>,
+        val upcoming: List<CloudReservation>,
+    )
+
+    // ==================== 桌面端检查更新 ====================
+
+    fun checkDesktopUpdate(silent: Boolean = false) {
+        if (updateChecking) return
+        updateChecking = true
+        if (!silent) updateStatus = "正在检查桌面版更新…"
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { updater.checkLatest() } }
+            updateChecking = false
+            res.onSuccess { info ->
+                updateInfo = info
+                updateStatus =
+                    if (info != null) "发现新版 v${info.version}（点击下载更新）"
+                    else "已是最新桌面版 v${DesktopBuildConfig.VERSION}"
+                if (!silent && info != null) showToast("发现桌面版更新 v${info.version}")
+            }.onFailure { err ->
+                if (!silent) {
+                    updateStatus = "检查更新失败：${err.message}"
+                    showToast("检查更新失败")
+                }
+            }
+        }
+    }
+
+    override fun close() {
+        saveCurrentProgress(forceCloud = false)
+        qrPollJob?.cancel()
+        playJob?.cancel()
+        progressSyncJob?.cancel()
+        scope.cancel()
+        player.close()
+        videoServer.close()
+    }
+}
