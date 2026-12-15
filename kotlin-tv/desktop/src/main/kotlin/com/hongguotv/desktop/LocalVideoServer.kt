@@ -94,6 +94,9 @@ class LocalVideoServer : Closeable {
             exchange.responseHeaders.set("Content-Type", "video/mp4")
             exchange.responseHeaders.set("Accept-Ranges", "bytes")
             exchange.responseHeaders.set("Cache-Control", "no-store")
+            if (method == "HEAD") {
+                exchange.responseHeaders.set("Content-Length", contentLength.toString())
+            }
             if (isPartial) {
                 exchange.responseHeaders.set("Content-Range", "bytes $start-$end/$total")
                 exchange.sendResponseHeaders(206, if (method == "HEAD") -1 else contentLength)

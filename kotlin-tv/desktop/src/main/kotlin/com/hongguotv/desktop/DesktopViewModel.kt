@@ -319,7 +319,7 @@ class DesktopViewModel : Closeable {
     }
 
     fun executeSearch(keyword: String = searchQuery, reset: Boolean = true) {
-        val q = keyword.trim()
+        val q = keyword.trim().take(80)
         if (q.isEmpty() || searchLoading) return
         searchQuery = q
         searchSuggestions = emptyList()
@@ -483,7 +483,7 @@ class DesktopViewModel : Closeable {
         loadedDanmakuUntilMs = 0L
         danmakuLoading = false
 
-        val ahead = detail.episodes.drop(episodeIndex + 1).take(3)
+        val ahead = detail.episodes.drop(episodeIndex + 1).take(2)
         playJob =
             scope.launch {
                 if (!player.isAvailable) {
@@ -662,7 +662,7 @@ class DesktopViewModel : Closeable {
         val detail = playingDetail ?: return
         val epId = detail.episodes.getOrNull(playingEpisodeIndex) ?: return
         val dur = player.durationMs
-        if (dur <= 1000L) return
+        if (dur <= 1000L || dur > 86_400_000L) return
         val pos = player.positionMs
         if (loadedDanmakuUntilMs >= dur) return
         if (loadedDanmakuUntilMs > 0L && pos + 15_000L < loadedDanmakuUntilMs) return
