@@ -21,7 +21,7 @@ android {
     namespace = "com.hongguotv.nativeapp"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.hongguotv.nativeapp"
+        applicationId = "com.family.hongguotv"
         testInstrumentationRunner = "com.hongguotv.nativeapp.LivePlaybackInstrumentation"
         manifestPlaceholders["appLabel"] = "hongguoTV"
         minSdk = 21

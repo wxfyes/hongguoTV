@@ -17,7 +17,7 @@ class ReleaseContractTest(unittest.TestCase):
     def setUp(self):
         self.build = 'versionName = env ?: "0.10.0"\nversionCode = env ?: 10\nminSdk = 21'
         self.tag = 'kotlin-v0.10.0'
-        self.badging = "package: name='com.hongguotv.nativeapp' versionCode='10' versionName='0.10.0'\nsdkVersion:'21'"
+        self.badging = "package: name='com.family.hongguotv' versionCode='10' versionName='0.10.0'\nsdkVersion:'21'"
         self.signature = f'Verified using v1 scheme (JAR signing): true\nSigner #1 certificate SHA-256 digest: {r.CERTIFICATE}'
 
     def test_current_source_version(self):
@@ -39,7 +39,7 @@ class ReleaseContractTest(unittest.TestCase):
 
     def test_real_apk_contract(self):
         r.validate_apk(self.badging, self.signature, '0.10.0', 10, 21)
-        for badging in [self.badging.replace("'21'", "'26'"), self.badging.replace("'10'", "'9'"), self.badging.replace('nativeapp', 'debug')]:
+        for badging in [self.badging.replace("'21'", "'26'"), self.badging.replace("'10'", "'9'"), self.badging.replace('hongguotv', 'debug')]:
             with self.assertRaises(ValueError):
                 r.validate_apk(badging, self.signature, '0.10.0', 10, 21)
 
@@ -177,7 +177,7 @@ class ReleaseContractTest(unittest.TestCase):
         self.assertIn("tags: ['kotlin-v*']", workflow)
         self.assertNotIn('branches:', workflow)
         self.assertNotIn('workflow_dispatch:', workflow)
-        self.assertIn("github.repository == 'N3urda/hongguoTV'", workflow)
+        self.assertIn("github.repository == 'wxfyes/hongguoTV'", workflow)
         self.assertIn('bash scripts/build-kotlin.sh', workflow)
         self.assertIn('for legacy in true false', (ROOT / 'scripts/build-kotlin.sh').read_text())
         self.assertIn('-PlegacyAudio=', (ROOT / 'scripts/build-kotlin.sh').read_text())

@@ -11,9 +11,9 @@ import zipfile
 import importlib.util
 from pathlib import Path
 
-REPOSITORY = 'N3urda/hongguoTV'
-PACKAGE = 'com.hongguotv.nativeapp'
-CERTIFICATE = '3579f7a8a91bbbc44688db60fb16a5561921784af23fa92f39b849086d76ca98'
+REPOSITORY = 'wxfyes/hongguoTV'
+PACKAGE = 'com.family.hongguotv'
+CERTIFICATE = 'ea9880a38d9c75eb88f074b2bddf82a9d63509798504930366485489be226b22'
 ROOT = Path(__file__).resolve().parents[1]
 NOTES = (
     '- 修复部分分集连续解码失败后停止播放的问题。开启自动降清时，播放器会补查本集的兼容片源，并从原进度续播（#213）。\n'

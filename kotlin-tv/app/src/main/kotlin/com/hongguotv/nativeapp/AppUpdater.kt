@@ -390,7 +390,7 @@ class AppUpdater(
 
         internal fun cachedUpdate(update: AppUpdate): String = org.json.JSONObject().apply {
             put("schema", 1)
-            put("packageName", "com.hongguotv.nativeapp")
+            put("packageName", "com.family.hongguotv")
             put("versionCode", update.versionCode)
             put("versionName", update.versionName)
             put("minSdk", update.minSdk)
