@@ -1,0 +1,119 @@
+name: Build and Publish Mobile APK (Android Phone)
+
+on:
+  push:
+    tags: ['mobile-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Mobile version (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+      version_code:
+        description: 'Version code (integer)'
+        required: false
+        default: '1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-mobile:
+    if: github.repository == 'wxfyes/hongguoTV'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#mobile-v}"
+            # 将 MAJOR.MINOR.PATCH 转为递增整数 versionCode
+            IFS='.' read -r maj min pat <<< "$v"
+            code=$(( (${maj:-1} * 10000) + (${min:-0} * 100) + ${pat:-0} ))
+          else
+            v="${{ github.event.inputs.version }}"
+            v="${v:-1.0.0}"
+            code="${{ github.event.inputs.version_code }}"
+            code="${code:-1}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Prepare signing keystore from Secrets
+        env:
+          HONGGUOTV_KEYSTORE_B64: ${{ secrets.HONGGUOTV_KEYSTORE_B64 }}
+          HONGGUOTV_STORE_PASSWORD: ${{ secrets.HONGGUOTV_STORE_PASSWORD }}
+          HONGGUOTV_KEY_ALIAS: ${{ secrets.HONGGUOTV_KEY_ALIAS }}
+          HONGGUOTV_KEY_PASSWORD: ${{ secrets.HONGGUOTV_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in HONGGUOTV_KEYSTORE_B64 HONGGUOTV_STORE_PASSWORD HONGGUOTV_KEY_ALIAS HONGGUOTV_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required signing secret: $name"
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$HONGGUOTV_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          test -s "$RUNNER_TEMP/release.jks"
+          echo "HONGGUOTV_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Run unit tests and assemble signed Release APKs
+        env:
+          HONGGUOTV_STORE_PASSWORD: ${{ secrets.HONGGUOTV_STORE_PASSWORD }}
+          HONGGUOTV_KEY_ALIAS: ${{ secrets.HONGGUOTV_KEY_ALIAS }}
+          HONGGUOTV_KEY_PASSWORD: ${{ secrets.HONGGUOTV_KEY_PASSWORD }}
+          HONGGUOTV_MOBILE_VERSION_NAME: ${{ steps.ver.outputs.version }}
+          HONGGUOTV_MOBILE_VERSION_CODE: ${{ steps.ver.outputs.code }}
+        run: |
+          ./kotlin-tv/gradlew -p kotlin-tv :mobile:testDebugUnitTest :mobile:assembleRelease --console=plain
+          mkdir -p mobile-dist
+          ver="$HONGGUOTV_MOBILE_VERSION_NAME"
+          cp kotlin-tv/mobile/build/outputs/apk/release/mobile-universal-release.apk "mobile-dist/hongguo-mobile-${ver}-universal.apk"
+          cp kotlin-tv/mobile/build/outputs/apk/release/mobile-arm64-v8a-release.apk "mobile-dist/hongguo-mobile-${ver}-arm64-v8a.apk"
+          cp kotlin-tv/mobile/build/outputs/apk/release/mobile-armeabi-v7a-release.apk "mobile-dist/hongguo-mobile-${ver}-armeabi-v7a.apk"
+          (cd mobile-dist && sha256sum *.apk > SHA256SUMS)
+          ls -lh mobile-dist
+      - name: Publish non-latest Mobile Release
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'mobile-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          NOTES=$(cat <<EOF
+          红果短剧 手机版 v${VER}（包名 com.family.hongguomobile，Android 6.0+）
+
+          - 竖屏短剧沉浸播放器（AndroidX Media3 硬件直解 H.264 / H.265）：支持上下滑切集、双击暂停、铺满/原比例切换、横竖屏旋转
+          - 全 8 维精细分类筛选（类型含真人剧/漫剧/AI剧、主题、设定、背景、排序、受众、上线时间、状态）+ 首页 AI 剧专区直达
+          - 4 大榜单 + 60+ 题材筛选、搜索联想、详情分组选集与相关季预约
+          - 支持时间轴滚动弹幕、本集评论与剧评、清晰度切换与倍速播放
+          - 支持红果短信/扫码登录，云端同步收藏、观看历史与预约
+          - 内置手机版独立检查更新与一键覆盖安装（同证书签名，与 TV 端/桌面端隔离）
+          EOF
+          )
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "${{ github.repository }}" mobile-dist/* --clobber
+          else
+            gh release create "$TAG" --repo "${{ github.repository }}" --latest=false \
+              --title "红果短剧 手机版 v${VER}" --notes "$NOTES" mobile-dist/*
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-apks
+          path: mobile-dist/*
+      - name: Clean temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
