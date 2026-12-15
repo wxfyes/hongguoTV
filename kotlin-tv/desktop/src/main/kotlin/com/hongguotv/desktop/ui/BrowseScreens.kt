@@ -35,6 +35,10 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +73,11 @@ fun HomeScreen(vm: DesktopViewModel) {
                         onClick = { vm.switchHomeType(type) },
                     )
                 }
+                SelectablePill(
+                    text = "AI 剧专区",
+                    selected = false,
+                    onClick = { vm.openDiscoverAiGenre() },
+                )
             }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { vm.loadHome(reset = true) }) {
@@ -91,6 +100,10 @@ fun HomeScreen(vm: DesktopViewModel) {
 
 @Composable
 fun DiscoverScreen(vm: DesktopViewModel) {
+    var expandAllFilters by remember { mutableStateOf(true) }
+    val visibleGroups =
+        if (expandAllFilters) vm.discoverGroups else vm.discoverGroups.take(3)
+
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
@@ -102,13 +115,23 @@ fun DiscoverScreen(vm: DesktopViewModel) {
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
             )
+            Spacer(Modifier.width(14.dp))
+            if (vm.discoverGroups.size > 3) {
+                TextButton(onClick = { expandAllFilters = !expandAllFilters }) {
+                    Text(
+                        text = if (expandAllFilters) "收起筛选 (${vm.discoverGroups.size}维)" else "展开全部筛选 (${vm.discoverGroups.size}维)",
+                        color = CinemaColors.Accent,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { vm.loadDiscover(reset = true) }) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = CinemaColors.TextSecondary)
             }
         }
 
-        if (vm.discoverGroups.isNotEmpty()) {
+        if (visibleGroups.isNotEmpty()) {
             Column(
                 modifier =
                     Modifier.fillMaxWidth()
@@ -116,7 +139,7 @@ fun DiscoverScreen(vm: DesktopViewModel) {
                         .padding(horizontal = 24.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                vm.discoverGroups.take(4).forEach { group ->
+                visibleGroups.forEach { group ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -137,7 +160,7 @@ fun DiscoverScreen(vm: DesktopViewModel) {
                                 selected = selectedId.isEmpty(),
                                 onClick = { vm.chooseDiscoverFilter(group.type, "") },
                             )
-                            group.options.take(24).forEach { opt ->
+                            group.options.take(40).forEach { opt ->
                                 SelectablePill(
                                     text = opt.label,
                                     selected = selectedId == opt.id,

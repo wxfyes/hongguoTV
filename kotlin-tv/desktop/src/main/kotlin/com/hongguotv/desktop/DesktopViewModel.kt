@@ -19,6 +19,8 @@ import com.hongguotv.core.Detail
 import com.hongguotv.core.DiscoveryCursor
 import com.hongguotv.core.DiscoveryGroup
 import com.hongguotv.core.DiscoverySelection
+import com.hongguotv.core.EmptyPlaybackResponseException
+import com.hongguotv.core.PlaybackDeviceSession
 import com.hongguotv.core.PublicComments
 import com.hongguotv.core.RankBoard
 import com.hongguotv.core.RankSnapshot
@@ -66,7 +68,7 @@ data class CommentItem(
 class DesktopViewModel : Closeable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    val repo = ContentRepository()
+    val repo = ContentRepository(playbackSession = PlaybackDeviceSession.shared)
     val store = DesktopStore()
     val imageLoader = ImageLoader(repo.http)
     val videoServer = LocalVideoServer()
@@ -243,6 +245,13 @@ class DesktopViewModel : Closeable {
     }
 
     // ==================== 分类筛选 ====================
+
+    fun openDiscoverAiGenre() {
+        currentTab = NavTab.DISCOVER
+        activeDetail = null
+        discoverSelection = DiscoverySelection().choose("genre", "ai_series")
+        loadDiscover(reset = true)
+    }
 
     fun chooseDiscoverFilter(type: String, id: String) {
         discoverSelection = discoverSelection.choose(type, id)
@@ -494,12 +503,24 @@ class DesktopViewModel : Closeable {
 
                 val ladderResult =
                     withContext(Dispatchers.IO) {
-                        runCatching { repo.streamLadder(episodeId, ahead, false) }
+                        runCatching {
+                            repo.streamLadderWithCompatibility(
+                                id = episodeId,
+                                metadataAhead = ahead,
+                                speculative = false,
+                                preferredQuality = preferredQuality.takeIf { it in 360..1080 },
+                            )
+                        }.recoverCatching { primaryErr ->
+                            runCatching {
+                                repo.streamLadder(episodeId, ahead, false)
+                            }.getOrElse { throw primaryErr }
+                        }
                     }
                 val ladder =
                     ladderResult.getOrElse { err ->
                         playerLoading = false
-                        playerError = err.message ?: "获取视频播放地址失败"
+                        val detailMsg = (err as? EmptyPlaybackResponseException)?.detail?.let { " ($it)" }.orEmpty()
+                        playerError = (err.message ?: "获取视频播放地址失败") + detailMsg
                         return@launch
                     }
                 playingLadder = ladder
