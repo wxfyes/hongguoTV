@@ -30,7 +30,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +80,7 @@ fun main() = application {
             size = DpSize(430.dp, 764.dp),
             position = WindowPosition(Alignment.Center),
         )
+    var cleanUserAdjusted by remember { mutableStateOf(false) }
     val appIcon = remember { loadAppLogoPainter() }
 
     val handleExitApp: () -> Unit = {
@@ -97,9 +101,9 @@ fun main() = application {
             if (vm.isFullscreen) WindowPlacement.Fullscreen else WindowPlacement.Floating
     }
 
-    // 进入纯净无黑边模式时，自动按当前视频真实比例贴合窗口尺寸（默认 9:16 竖屏短剧）
+    // 首次进入纯净无黑边模式时，按当前视频真实比例自动贴合窗口尺寸；用户手动缩放/移动后保留用户习惯
     LaunchedEffect(vm.isCleanMode, vm.player.videoWidth, vm.player.videoHeight) {
-        if (vm.isCleanMode) {
+        if (vm.isCleanMode && !cleanUserAdjusted) {
             val vw = vm.player.videoWidth
             val vh = vm.player.videoHeight
             val ratio =
@@ -160,9 +164,13 @@ fun main() = application {
                 }
             },
         ) {
-            window.minimumSize = Dimension(240, 320)
+            window.minimumSize = Dimension(220, 300)
             HongguoDesktopTheme {
-                CleanPlayerViewport(vm, onRequestClose = handleExitApp)
+                CleanPlayerViewport(
+                    vm = vm,
+                    onRequestClose = handleExitApp,
+                    onWindowUserAdjusted = { cleanUserAdjusted = true },
+                )
             }
         }
     } else {
