@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.List
@@ -227,7 +228,7 @@ fun PlayerScreen(vm: DesktopViewModel) {
                         val rend = vm.playingRendition
                         if (rend != null) {
                             Text(
-                                text = "${if (rend.quality > 0) "${rend.quality}P" else "默认"} · ${rend.codec.uppercase().ifBlank { "MP4" }} · 空格暂停 / ←→快进退 / F全屏 / D弹幕",
+                                text = "${if (rend.quality > 0) "${rend.quality}P" else "默认"} · ${rend.codec.uppercase().ifBlank { "MP4" }} · 空格暂停 / ←→快进退 / C纯净无黑边 / F全屏 / D弹幕",
                                 color = Color.White.copy(alpha = 0.65f),
                                 fontSize = 11.sp,
                             )
@@ -461,6 +462,15 @@ fun PlayerScreen(vm: DesktopViewModel) {
                                 imageVector = if (vm.isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                 contentDescription = "全屏",
                                 tint = Color.White,
+                            )
+                        }
+
+                        // 最右下角：一键切换纯净无黑边画面模式（去掉黑边和标题栏，贴合竖屏画面）
+                        IconButton(onClick = { vm.toggleCleanMode() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.CropFree,
+                                contentDescription = "纯净无黑边模式",
+                                tint = CinemaColors.Gold,
                             )
                         }
                     }

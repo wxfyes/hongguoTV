@@ -53,6 +53,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.hongguotv.desktop.ui.AccountScreen
 import com.hongguotv.desktop.ui.CinemaColors
+import com.hongguotv.desktop.ui.CleanPlayerViewport
 import com.hongguotv.desktop.ui.DetailScreen
 import com.hongguotv.desktop.ui.DiscoverScreen
 import com.hongguotv.desktop.ui.FeedScreen
@@ -71,51 +72,82 @@ fun main() = application {
             size = DpSize(1280.dp, 820.dp),
             position = WindowPosition(Alignment.Center),
         )
+    val cleanWindowState =
+        rememberWindowState(
+            size = DpSize(430.dp, 764.dp),
+            position = WindowPosition(Alignment.Center),
+        )
     val appIcon = remember { loadAppLogoPainter() }
+
+    val handleExitApp: () -> Unit = {
+        // 后台清理并立即退出，兜底确保不残留僵尸进程
+        Thread(
+            {
+                runCatching { vm.close() }
+                Thread.sleep(600)
+                Runtime.getRuntime().halt(0)
+            },
+            "hongguo-app-close",
+        ).apply { isDaemon = true }.start()
+        exitApplication()
+    }
 
     LaunchedEffect(vm.isFullscreen) {
         windowState.placement =
             if (vm.isFullscreen) WindowPlacement.Fullscreen else WindowPlacement.Floating
     }
 
+    // 进入纯净无黑边模式时，自动按当前视频真实比例贴合窗口尺寸（默认 9:16 竖屏短剧）
+    LaunchedEffect(vm.isCleanMode, vm.player.videoWidth, vm.player.videoHeight) {
+        if (vm.isCleanMode) {
+            val vw = vm.player.videoWidth
+            val vh = vm.player.videoHeight
+            val ratio =
+                if (vw > 0 && vh > 0) (vw.toFloat() / vh.toFloat()).coerceIn(0.42f, 2.2f)
+                else 9f / 16f
+            val targetH = if (ratio < 1f) 760f else 540f
+            val targetW = (targetH * ratio).coerceIn(300f, 1180f)
+            cleanWindowState.size = DpSize(targetW.dp, targetH.dp)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose { vm.close() }
     }
 
-    Window(
-        onCloseRequest = {
-            // 后台清理并立即退出，兜底确保不残留僵尸进程
-            Thread(
-                {
-                    runCatching { vm.close() }
-                    Thread.sleep(600)
-                    Runtime.getRuntime().halt(0)
-                },
-                "hongguo-app-close",
-            ).apply { isDaemon = true }.start()
-            exitApplication()
-        },
-        state = windowState,
-        title = DesktopBuildConfig.APP_NAME,
-        icon = appIcon,
-        onPreviewKeyEvent = { event ->
-            if (event.type != KeyEventType.KeyDown) return@Window false
-            if (vm.isFeedActive) {
-                return@Window when (event.key) {
+    if (vm.isCleanMode) {
+        Window(
+            onCloseRequest = handleExitApp,
+            state = cleanWindowState,
+            title = DesktopBuildConfig.APP_NAME,
+            icon = appIcon,
+            undecorated = true,
+            alwaysOnTop = vm.isAlwaysOnTop,
+            onPreviewKeyEvent = { event ->
+                if (event.type != KeyEventType.KeyDown) return@Window false
+                when (event.key) {
                     Key.Spacebar -> {
                         vm.player.togglePlayPause()
                         true
                     }
+                    Key.Escape, Key.C -> {
+                        vm.exitCleanMode()
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        vm.player.seekRelative(5000L)
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        vm.player.seekRelative(-5000L)
+                        true
+                    }
                     Key.DirectionDown, Key.N -> {
-                        vm.nextFeedSeries()
+                        if (vm.isPlayerVisible) vm.playNextEpisode() else vm.nextFeedSeries()
                         true
                     }
                     Key.DirectionUp, Key.P -> {
-                        vm.previousFeedSeries()
-                        true
-                    }
-                    Key.Enter -> {
-                        vm.enterFullDramaFromFeed(0, keepCurrentIfFirst = true)
+                        if (vm.isPlayerVisible) vm.playPreviousEpisode() else vm.previousFeedSeries()
                         true
                     }
                     Key.D -> {
@@ -126,64 +158,114 @@ fun main() = application {
                     }
                     else -> false
                 }
+            },
+        ) {
+            window.minimumSize = Dimension(240, 320)
+            HongguoDesktopTheme {
+                CleanPlayerViewport(vm, onRequestClose = handleExitApp)
             }
-            if (!vm.isPlayerVisible) return@Window false
-            when (event.key) {
-                Key.Spacebar -> {
-                    vm.player.togglePlayPause()
-                    true
+        }
+    } else {
+        Window(
+            onCloseRequest = handleExitApp,
+            state = windowState,
+            title = DesktopBuildConfig.APP_NAME,
+            icon = appIcon,
+            onPreviewKeyEvent = { event ->
+                if (event.type != KeyEventType.KeyDown) return@Window false
+                if (vm.isFeedActive) {
+                    return@Window when (event.key) {
+                        Key.Spacebar -> {
+                            vm.player.togglePlayPause()
+                            true
+                        }
+                        Key.DirectionDown, Key.N -> {
+                            vm.nextFeedSeries()
+                            true
+                        }
+                        Key.DirectionUp, Key.P -> {
+                            vm.previousFeedSeries()
+                            true
+                        }
+                        Key.Enter -> {
+                            vm.enterFullDramaFromFeed(0, keepCurrentIfFirst = true)
+                            true
+                        }
+                        Key.C -> {
+                            vm.enterCleanMode()
+                            true
+                        }
+                        Key.D -> {
+                            val next = !vm.settings.danmakuEnabled
+                            vm.updateSettings(vm.settings.copy(danmakuEnabled = next))
+                            vm.showToast(if (next) "已开启弹幕" else "已关闭弹幕")
+                            true
+                        }
+                        else -> false
+                    }
                 }
-                Key.DirectionRight -> {
-                    vm.player.seekRelative(5000L)
-                    true
+                if (!vm.isPlayerVisible) return@Window false
+                when (event.key) {
+                    Key.Spacebar -> {
+                        vm.player.togglePlayPause()
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        vm.player.seekRelative(5000L)
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        vm.player.seekRelative(-5000L)
+                        true
+                    }
+                    Key.DirectionUp -> {
+                        val next = (vm.player.volume + 10).coerceAtMost(150)
+                        vm.player.setVolumeLevel(next)
+                        vm.updateSettings(vm.settings.copy(volume = next))
+                        vm.showToast("音量 $next%")
+                        true
+                    }
+                    Key.DirectionDown -> {
+                        val next = (vm.player.volume - 10).coerceAtLeast(0)
+                        vm.player.setVolumeLevel(next)
+                        vm.updateSettings(vm.settings.copy(volume = next))
+                        vm.showToast("音量 $next%")
+                        true
+                    }
+                    Key.C -> {
+                        vm.enterCleanMode()
+                        true
+                    }
+                    Key.F -> {
+                        vm.isFullscreen = !vm.isFullscreen
+                        true
+                    }
+                    Key.Escape -> {
+                        if (vm.isFullscreen) vm.isFullscreen = false else vm.closePlayer()
+                        true
+                    }
+                    Key.D -> {
+                        val next = !vm.settings.danmakuEnabled
+                        vm.updateSettings(vm.settings.copy(danmakuEnabled = next))
+                        vm.showToast(if (next) "已开启弹幕" else "已关闭弹幕")
+                        true
+                    }
+                    Key.N -> {
+                        vm.playNextEpisode()
+                        true
+                    }
+                    Key.P -> {
+                        vm.playPreviousEpisode()
+                        true
+                    }
+                    else -> false
                 }
-                Key.DirectionLeft -> {
-                    vm.player.seekRelative(-5000L)
-                    true
-                }
-                Key.DirectionUp -> {
-                    val next = (vm.player.volume + 10).coerceAtMost(150)
-                    vm.player.setVolumeLevel(next)
-                    vm.updateSettings(vm.settings.copy(volume = next))
-                    vm.showToast("音量 $next%")
-                    true
-                }
-                Key.DirectionDown -> {
-                    val next = (vm.player.volume - 10).coerceAtLeast(0)
-                    vm.player.setVolumeLevel(next)
-                    vm.updateSettings(vm.settings.copy(volume = next))
-                    vm.showToast("音量 $next%")
-                    true
-                }
-                Key.F -> {
-                    vm.isFullscreen = !vm.isFullscreen
-                    true
-                }
-                Key.Escape -> {
-                    if (vm.isFullscreen) vm.isFullscreen = false else vm.closePlayer()
-                    true
-                }
-                Key.D -> {
-                    val next = !vm.settings.danmakuEnabled
-                    vm.updateSettings(vm.settings.copy(danmakuEnabled = next))
-                    vm.showToast(if (next) "已开启弹幕" else "已关闭弹幕")
-                    true
-                }
-                Key.N -> {
-                    vm.playNextEpisode()
-                    true
-                }
-                Key.P -> {
-                    vm.playPreviousEpisode()
-                    true
-                }
-                else -> false
+            },
+        ) {
+            window.minimumSize = Dimension(960, 640)
+            HongguoDesktopTheme {
+                DesktopAppShell(vm, appIcon)
             }
-        },
-    ) {
-        window.minimumSize = Dimension(960, 640)
-        HongguoDesktopTheme {
-            DesktopAppShell(vm, appIcon)
         }
     }
 }

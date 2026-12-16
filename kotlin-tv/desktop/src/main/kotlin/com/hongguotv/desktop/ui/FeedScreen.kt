@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -256,6 +257,21 @@ fun FeedScreen(vm: DesktopViewModel) {
                 }
             }
             Spacer(Modifier.weight(1f))
+            Surface(
+                color = Color.White.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.clickable { vm.enterCleanMode() },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.CropFree, contentDescription = null, tint = CinemaColors.Gold, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("纯净无黑边", color = Color.White, fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             Surface(
                 color = Color.White.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(16.dp),

@@ -108,6 +108,8 @@ class DesktopViewModel : Closeable {
     var detailError by mutableStateOf<String?>(null)
     var isPlayerVisible by mutableStateOf(false)
     var isFullscreen by mutableStateOf(false)
+    var isCleanMode by mutableStateOf(false)
+    var isAlwaysOnTop by mutableStateOf(false)
     var toastMessage by mutableStateOf<String?>(null)
 
     // --- 设置 ---
@@ -991,10 +993,26 @@ class DesktopViewModel : Closeable {
         }
     }
 
+    fun enterCleanMode() {
+        isFullscreen = false
+        isCleanMode = true
+    }
+
+    fun exitCleanMode() {
+        isCleanMode = false
+        isAlwaysOnTop = false
+    }
+
+    fun toggleCleanMode() {
+        if (isCleanMode) exitCleanMode() else enterCleanMode()
+    }
+
     fun closePlayer() {
         saveCurrentProgress(forceCloud = true)
         isPlayerVisible = false
         isFullscreen = false
+        isCleanMode = false
+        isAlwaysOnTop = false
         playerError = null
         if (isFeedActive && currentFeedSeries != null) {
             val cur = currentFeedSeries!!
