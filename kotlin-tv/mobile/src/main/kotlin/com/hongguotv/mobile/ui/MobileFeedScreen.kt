@@ -229,7 +229,7 @@ fun MobileFeedScreen(vm: MobileViewModel) {
                     colors = ButtonDefaults.buttonColors(containerColor = MobileColors.Accent),
                 ) { Text("重试加载推荐") }
             }
-        } else if (vm.playerLoading || vm.isBuffering) {
+        } else if (vm.playerLoading || vm.showBufferingIndicator) {
             Column(
                 modifier =
                     Modifier.align(Alignment.Center)

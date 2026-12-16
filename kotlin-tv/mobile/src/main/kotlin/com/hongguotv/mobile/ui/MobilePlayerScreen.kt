@@ -163,8 +163,8 @@ fun MobilePlayerScreen(vm: MobileViewModel) {
             )
         }
 
-        // 3. 缓冲 / 错误浮层
-        if (vm.playerLoading || vm.isBuffering) {
+        // 3. 缓冲 / 错误浮层（无感连播短暂过渡不闪烁提示）
+        if (vm.playerLoading || vm.showBufferingIndicator) {
             Column(
                 modifier =
                     Modifier.align(Alignment.Center)
@@ -255,6 +255,20 @@ fun MobilePlayerScreen(vm: MobileViewModel) {
                 IconButton(onClick = { vm.isLandscapePlayer = !vm.isLandscapePlayer }) {
                     Icon(Icons.Rounded.ScreenRotation, contentDescription = "旋转屏幕", tint = Color.White)
                 }
+            }
+        } else {
+            // 隐藏控制栏时左上角仍保留柔和的返回按钮，方便长辈随时返回上一页
+            Box(
+                modifier =
+                    Modifier.align(Alignment.TopStart)
+                        .padding(start = 10.dp, top = 10.dp)
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .clickable { vm.closePlayer() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
             }
         }
 

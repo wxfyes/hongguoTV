@@ -741,6 +741,80 @@ class DesktopViewModel : Closeable {
             }
     }
 
+    private data class PrefetchedEpisode(
+        val seriesId: String,
+        val episodeId: String,
+        val ladder: StreamLadder,
+        val rendition: Rendition,
+        val video: RemoteVideo,
+    )
+    private var prefetchedNext: PrefetchedEpisode? = null
+    private var prefetchTargetEpisodeId: String? = null
+    private var prefetchJob: Job? = null
+
+    private fun clearPrefetch() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prefetchTargetEpisodeId = null
+        prefetchedNext?.video?.close()
+        prefetchedNext = null
+    }
+
+    /** 本集剩余 <= 15 秒时后台静默预缓下一集，单槽位零额外内存堆积。 */
+    private fun maybePrefetchNextEpisode() {
+        val detail = playingDetail ?: return
+        val nextIndex = playingEpisodeIndex + 1
+        val nextEpId = detail.episodes.getOrNull(nextIndex) ?: return
+        if (!isPlayerVisible && !isFeedActive) return
+        if (isPlayerVisible && !settings.autoNextEpisode) return
+        if (prefetchTargetEpisodeId == nextEpId || prefetchedNext?.episodeId == nextEpId) return
+
+        val dur = player.durationMs
+        val pos = player.positionMs
+        if (dur <= 15_000L || dur - pos > 15_000L) return
+
+        clearPrefetch()
+        prefetchTargetEpisodeId = nextEpId
+        val preferredQuality = settings.maxQuality
+        val ahead = detail.episodes.drop(nextIndex + 1).take(2)
+        prefetchJob =
+            scope.launch {
+                val prepared =
+                    withContext(Dispatchers.IO) {
+                        val ladder =
+                            runCatching {
+                                repo.streamLadderWithCompatibility(
+                                    id = nextEpId,
+                                    metadataAhead = ahead,
+                                    speculative = false,
+                                    preferredQuality = preferredQuality.takeIf { it in 360..1080 },
+                                )
+                            }.getOrNull() ?: return@withContext null
+                        val candidates =
+                            (ladder.qualityUpgrades + ladder.playbackOrder(preferredQuality) + ladder.renditions)
+                                .distinctBy { "${it.quality}-${it.codec}-${it.url}" }
+                        for (r in candidates.take(3)) {
+                            val video = runCatching { RemoteVideo(repo.http, r.toStreamInfo()).prepare() }.getOrNull()
+                            if (video != null) {
+                                return@withContext PrefetchedEpisode(detail.series.id, nextEpId, ladder, r, video)
+                            }
+                        }
+                        null
+                    }
+                if (prepared != null) {
+                    if (playingDetail?.series?.id == detail.series.id &&
+                        playingDetail?.episodes?.getOrNull(playingEpisodeIndex + 1) == nextEpId
+                    ) {
+                        prefetchedNext = prepared
+                    } else {
+                        prepared.video.close()
+                    }
+                } else {
+                    if (prefetchTargetEpisodeId == nextEpId) prefetchTargetEpisodeId = null
+                }
+            }
+    }
+
     private fun startEpisodePlayback(
         detail: Detail,
         episodeIndex: Int,
@@ -749,6 +823,32 @@ class DesktopViewModel : Closeable {
     ) {
         val episodeId = detail.episodes.getOrNull(episodeIndex) ?: return
         playJob?.cancel()
+
+        // 命中预缓下一集：不清黑屏、不弹「正在解析」转圈弹窗，直接无感平滑衔接下一集
+        val hit = prefetchedNext?.takeIf { it.seriesId == detail.series.id && it.episodeId == episodeId }
+        if (hit != null && player.isAvailable) {
+            prefetchedNext = null
+            prefetchTargetEpisodeId = null
+            prefetchJob?.cancel()
+            prefetchJob = null
+
+            playingLadder = hit.ladder
+            playingRendition = hit.rendition
+            playerLoading = false
+            playerError = null
+            playerStatusText = ""
+            danmakuItems = emptyList()
+            episodeComments = emptyList()
+            loadedDanmakuUntilMs = 0L
+            danmakuLoading = false
+
+            val localUrl = videoServer.mount(hit.video)
+            player.play(localUrl, startPositionMs = startPosMs, rate = settings.playbackRate, seamless = true)
+            loadEpisodeComments(detail.series.id, episodeId)
+            return
+        }
+
+        clearPrefetch()
         player.stop()
         videoServer.unmount()
 
@@ -1022,11 +1122,16 @@ class DesktopViewModel : Closeable {
         progressSyncJob?.cancel()
         progressSyncJob =
             scope.launch {
+                var ticks = 0
                 while (isActive) {
-                    delay(3000)
+                    delay(1000)
                     if ((isPlayerVisible || isFeedActive) && player.isPlaying) {
-                        maybeFetchDanmaku()
-                        saveCurrentProgress(forceCloud = false)
+                        maybePrefetchNextEpisode()
+                        ticks++
+                        if (ticks % 3 == 0) {
+                            maybeFetchDanmaku()
+                            saveCurrentProgress(forceCloud = false)
+                        }
                     }
                 }
             }
@@ -1299,6 +1404,7 @@ class DesktopViewModel : Closeable {
         if (closed) return
         closed = true
         runCatching { saveCurrentProgress(forceCloud = false) }
+        clearPrefetch()
         qrPollJob?.cancel()
         playJob?.cancel()
         progressSyncJob?.cancel()

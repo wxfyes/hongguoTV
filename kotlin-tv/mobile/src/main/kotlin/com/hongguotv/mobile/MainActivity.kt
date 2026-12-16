@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
@@ -59,7 +60,8 @@ class MainActivity : ComponentActivity() {
                     if (vm.isPlayerVisible && vm.isLandscapePlayer)
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                applySystemBars(immersive = vm.isPlayerVisible)
+                // 始终保持系统状态栏（电量/时间/通知）与底部导航键（返回/桌面/多任务）常驻可见，避免长辈退不出或漏接电话
+                keepSystemBarsVisible()
             }
 
             BackHandler(enabled = vm.isPlayerVisible || vm.activeDetail != null) {
@@ -76,15 +78,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applySystemBars(immersive: Boolean) {
+    private fun keepSystemBarsVisible() {
+        WindowCompat.setDecorFitsSystemWindows(window, true)
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (immersive) {
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        }
+        controller.show(WindowInsetsCompat.Type.systemBars())
+        // 深色底栏配浅色白色图标，电量、时间和底部三大金刚按键高对比清晰可见
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
     }
 
     override fun onPause() {
@@ -111,7 +111,7 @@ private fun MobileAppRoot(vm: MobileViewModel) {
             MobileTab.ACCOUNT to Icons.Rounded.AccountCircle,
         )
 
-    Box(modifier = Modifier.fillMaxSize().background(MobileColors.Bg)) {
+    Box(modifier = Modifier.fillMaxSize().background(MobileColors.Bg).systemBarsPadding()) {
         if (vm.isPlayerVisible) {
             MobilePlayerScreen(vm)
         } else if (vm.activeDetail != null) {

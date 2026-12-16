@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image
@@ -80,6 +81,24 @@ class VlcPlayerController(
     @Volatile private var pendingRate: Float = 1.0f
     @Volatile private var desiredPaused: Boolean = false
     @Volatile private var disposed = false
+    private val bufferingDelayTimer: Timer =
+        Timer(450) {
+            if (!disposed) isBuffering = true
+        }.apply { isRepeats = false }
+
+    private fun scheduleBufferingIndicator(active: Boolean) {
+        SwingUtilities.invokeLater {
+            if (disposed) return@invokeLater
+            if (active) {
+                if (!isBuffering && !bufferingDelayTimer.isRunning) {
+                    bufferingDelayTimer.restart()
+                }
+            } else {
+                bufferingDelayTimer.stop()
+                isBuffering = false
+            }
+        }
+    }
 
     val isAvailable: Boolean
         get() = mediaPlayer != null
@@ -186,10 +205,10 @@ class VlcPlayerController(
                 object : MediaPlayerEventAdapter() {
                     override fun playing(mediaPlayer: MediaPlayer) {
                         desiredPaused = false
+                        scheduleBufferingIndicator(false)
                         SwingUtilities.invokeLater {
                             if (!disposed) {
                                 isPlaying = true
-                                isBuffering = false
                             }
                         }
                         // 绝不在 libvlc 原生事件回调线程里同步调用 libvlc API（否则暂停/恢复必触发重入死锁）
@@ -227,9 +246,7 @@ class VlcPlayerController(
                     }
 
                     override fun buffering(mediaPlayer: MediaPlayer, newCache: Float) {
-                        SwingUtilities.invokeLater {
-                            if (!disposed) isBuffering = newCache < 99.5f
-                        }
+                        scheduleBufferingIndicator(newCache < 99.5f)
                     }
 
                     override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) {
@@ -279,7 +296,12 @@ class VlcPlayerController(
         }
     }
 
-    fun play(url: String, startPositionMs: Long = 0L, rate: Float = playbackRate) {
+    fun play(
+        url: String,
+        startPositionMs: Long = 0L,
+        rate: Float = playbackRate,
+        seamless: Boolean = false,
+    ) {
         if (mediaPlayer == null || disposed) return
         pendingSeekMs = startPositionMs.coerceAtLeast(0L)
         pendingRate = rate
@@ -287,7 +309,7 @@ class VlcPlayerController(
         playbackRate = rate
         positionMs = startPositionMs.coerceAtLeast(0L)
         durationMs = 0L
-        isBuffering = true
+        if (!seamless) isBuffering = true
         runVlc { player ->
             player.media().play(url)
         }
