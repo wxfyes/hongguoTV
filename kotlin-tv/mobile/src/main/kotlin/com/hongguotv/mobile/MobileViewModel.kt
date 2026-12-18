@@ -736,17 +736,17 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         detailLoading = true
         detailError = null
         scope.launch {
+            launch {
+                val rel =
+                    withContext(Dispatchers.IO) {
+                        runCatching { nextDramaResolver.resolveRelatedWorks(series) }.getOrDefault(emptyList())
+                    }
+                if (activeDetail?.series?.id == series.id) activeRelated = rel
+            }
             val res = withContext(Dispatchers.IO) { runCatching { repo.detail(series) } }
             detailLoading = false
             res.onSuccess { detail ->
                 activeDetail = detail
-                launch {
-                    val rel =
-                        withContext(Dispatchers.IO) {
-                            runCatching { repo.related(series.id) }.getOrDefault(emptyList())
-                        }
-                    if (activeDetail?.series?.id == series.id) activeRelated = rel
-                }
             }.onFailure { detailError = it.message ?: "加载详情失败" }
         }
     }

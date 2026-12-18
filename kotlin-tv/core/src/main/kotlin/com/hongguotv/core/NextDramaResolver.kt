@@ -64,7 +64,7 @@ class NextDramaResolver(
             )
         }
 
-        // 2. 搜索兜底寻找下一季（例如官方相关页暂未关联第二季、或命名为「第二部 / 2」）
+        // 2. 搜索兜底寻找下一季（兼容短剧/漫剧、官方相关页未关联、命名含「第N部 / 括号 / 副标题 / 数字2」）
         val parsed = parseTitleSeason(current.title)
         if (parsed.stem.length >= 2) {
             val targetSeason = parsed.season + 1
@@ -139,6 +139,35 @@ class NextDramaResolver(
         }
     }
 
+    /**
+     * 详情页「相关季与同系列」增强查询：
+     * 先读官方相关作品，再基于剧名主干跨短剧/漫剧搜索补齐官方漏挂的同系列其他季（如《凡骨》↔《凡骨第二季》），
+     * 严格校验标题主干一致，避免混入无关剧集。
+     */
+    fun resolveRelatedWorks(current: Series): List<RelatedWork> {
+        val official = runCatching { fetchRelated(current.id) }.getOrDefault(emptyList())
+        val parsed = parseTitleSeason(current.title)
+        if (parsed.stem.length < 2) return RelatedWorks.ordered(current, official)
+
+        val query = parsed.rawBase.take(24).ifBlank { parsed.stem.take(24) }
+        val searched = runCatching { searchSeries(query) }.getOrDefault(emptyList())
+        val existingIds = official.mapTo(hashSetOf()) { it.series.id }.apply { add(current.id) }
+        val supplemented =
+            searched.mapNotNull { cand ->
+                if (cand.id in existingIds) return@mapNotNull null
+                val seasonNum = matchSameSeriesSeason(parsed, cand.title) ?: return@mapNotNull null
+                existingIds += cand.id
+                RelatedWork(
+                    series = cand,
+                    season = "第${seasonNum}季",
+                    upcoming = false,
+                    seasonIndex = seasonNum,
+                    rawTag = "",
+                )
+            }
+        return RelatedWorks.ordered(current, official + supplemented)
+    }
+
     private fun findByDiscoveryTags(
         currentTags: List<String>,
         groups: List<DiscoveryGroup>,
@@ -203,8 +232,13 @@ class NextDramaResolver(
     )
 
     companion object {
+        // 支持：第N季 / 第N部 / （第N季） / 第N季：副标题 / 末尾数字2~99 / 数字2~99：副标题 / （上/下）
         private val seasonMarkerRegex =
-            Regex("(?:第\\s*([0-9零〇一二两三四五六七八九十百]+)\\s*[季部](?:\\s*(?:完结篇|完結篇))?|([2-9]|[1-9][0-9])$)")
+            Regex(
+                """[\s·•:：\-—(（【\[]*(?:第\s*([0-9零〇一二两三四五六七八九十百]+)\s*[季部](?:\s*(?:完结篇|完結篇))?|([2-9]|[1-9][0-9]))[)）】\]]*(?:\s*[:：\-—·•]\s*.*)?$"""
+            )
+        private val upperLowerRegex =
+            Regex("""[\s·•:：\-—(（【\[]*([上下])[部季篇]?[)）】\]]*$""")
         private val punctRegex = Regex("[\\p{P}\\p{Z}\\s]")
         private val tagSplitRegex = Regex("[·•/|｜,，、\\s]+")
         private val nonGenreTagRegex = Regex("^(?:全?\\d+集|共\\d+集|已完结|完结|更新中|连载中|待上线|热播|免费|短剧)$")
@@ -220,7 +254,10 @@ class NextDramaResolver(
             NextDramaResolver(
                 fetchRelated = { id -> repo.related(id) },
                 searchSeries = { query ->
-                    runCatching { repo.search(query, 1, ContentType.SHORT).items }.getOrDefault(emptyList())
+                    // 同时覆盖真人短剧与漫剧/AI剧，避免漫剧（如《凡骨》）第二季被单通道搜索漏掉
+                    val shortItems = runCatching { repo.search(query, 1, ContentType.SHORT).items }.getOrDefault(emptyList())
+                    val comicItems = runCatching { repo.search(query, 1, ContentType.COMIC).items }.getOrDefault(emptyList())
+                    (shortItems + comicItems).distinctBy { it.id }
                 },
                 fetchDiscoveryGroups = {
                     val provided = groupsProvider()
@@ -254,15 +291,32 @@ class NextDramaResolver(
         internal fun parseTitleSeason(title: String): ParsedTitle {
             val trimmed = title.trim()
             val match = seasonMarkerRegex.find(trimmed)
-            if (match != null && match.range.last == trimmed.lastIndex) {
+            if (match != null && match.range.first > 0) {
                 val rawNum = match.groupValues[1].ifBlank { match.groupValues[2] }
                 val num = parseSeasonNum(rawNum)
                 if (num != null) {
                     val rawBase = trimmed.substring(0, match.range.first).trim()
+                    val stem = normalizeStem(rawBase)
+                    if (stem.length >= 2) {
+                        return ParsedTitle(
+                            rawBase = rawBase,
+                            stem = stem,
+                            season = num,
+                            hadExplicitSeason = true,
+                        )
+                    }
+                }
+            }
+            val ulMatch = upperLowerRegex.find(trimmed)
+            if (ulMatch != null && ulMatch.range.first > 0) {
+                val rawBase = trimmed.substring(0, ulMatch.range.first).trim()
+                val stem = normalizeStem(rawBase)
+                if (stem.length >= 2) {
+                    val season = if (ulMatch.groupValues[1] == "下") 2 else 1
                     return ParsedTitle(
                         rawBase = rawBase,
-                        stem = normalizeStem(rawBase),
-                        season = num,
+                        stem = stem,
+                        season = season,
                         hadExplicitSeason = true,
                     )
                 }
@@ -273,6 +327,19 @@ class NextDramaResolver(
                 season = 1,
                 hadExplicitSeason = false,
             )
+        }
+
+        internal fun matchSameSeriesSeason(
+            current: ParsedTitle,
+            candidateTitle: String,
+        ): Int? {
+            if (current.stem.length < 2) return null
+            val cand = parseTitleSeason(candidateTitle)
+            if (cand.stem != current.stem) return null
+            // 至少其中一方带显式季号（避免两个重名但都不是分季的无关剧互相误连），
+            // 或者季号明确不同（如《凡骨》season=1 与《凡骨第二季》season=2）
+            if (!cand.hadExplicitSeason && !current.hadExplicitSeason) return null
+            return cand.season
         }
 
         internal fun isExactNextSeason(

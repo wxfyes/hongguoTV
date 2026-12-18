@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
@@ -33,6 +34,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.hongguotv.core.Series
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun MobilePosterCard(
@@ -175,7 +184,29 @@ fun MobileSeriesGrid(
         return
     }
 
+    val gridState = rememberLazyGridState()
+    val latestOnLoadMore by rememberUpdatedState(onLoadMore)
+    var lastAutoLoadKey by remember { mutableStateOf("") }
+    val currentListKey = "${items.firstOrNull()?.id.orEmpty()}:${items.size}"
+
+    // 滑动接近底部（剩余 <= 2 行）自动无感加载下一页，带同状态防重保护
+    LaunchedEffect(gridState, currentListKey, hasMore, isLoading, error) {
+        if (!hasMore || isLoading || error != null || latestOnLoadMore == null) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 0 && lastVisible >= total - 6
+        }.distinctUntilChanged().collect { nearBottom ->
+            if (nearBottom && lastAutoLoadKey != currentListKey) {
+                lastAutoLoadKey = currentListKey
+                latestOnLoadMore?.invoke()
+            }
+        }
+    }
+
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Fixed(3),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -213,11 +244,23 @@ fun MobileSeriesGrid(
                         }
                         hasMore && onLoadMore != null -> {
                             OutlinedButton(
-                                onClick = onLoadMore,
+                                onClick = {
+                                    lastAutoLoadKey = ""
+                                    onLoadMore()
+                                },
                                 border = BorderStroke(1.dp, MobileColors.Border),
                             ) { Text("加载更多", color = MobileColors.TextPrimary, fontSize = 13.sp) }
                         }
                     }
+                }
+            }
+        } else if (items.size >= 12) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("— 已经到底啦 —", color = MobileColors.TextMuted, fontSize = 11.sp)
                 }
             }
         }

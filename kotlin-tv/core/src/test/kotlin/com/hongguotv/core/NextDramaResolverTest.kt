@@ -126,4 +126,38 @@ class NextDramaResolverTest {
 
         assertNull(resolver.resolve(current))
     }
+
+    @Test
+    fun `supplements missing seasons bidirectionally in related works for dramas like Fangu`() {
+        val s1 = Series(id = "6001", title = "凡骨", tags = "漫剧 · 修仙")
+        val s2 = Series(id = "6002", title = "凡骨·第二季", tags = "漫剧 · 修仙")
+        val s3 = Series(id = "6003", title = "凡骨（第三季）：破界", tags = "漫剧 · 修仙")
+        val unrelated = Series(id = "6099", title = "凡骨修仙传", tags = "漫剧 · 修仙")
+        val resolver =
+            NextDramaResolver(
+                fetchRelated = { emptyList() },
+                searchSeries = { listOf(s1, s2, s3, unrelated) },
+                fetchDiscoveryGroups = { emptyList() },
+                fetchDiscoveryItems = { emptyList() },
+                fetchRecommended = { emptyList() },
+            )
+
+        // 从第一季进详情页：应自动补齐第二季和第三季，不混入《凡骨修仙传》
+        val fromS1 = resolver.resolveRelatedWorks(s1)
+        assertEquals(listOf("6002", "6003"), fromS1.map { it.series.id })
+        assertEquals("第2季", fromS1[0].season)
+        assertEquals("第3季", fromS1[1].season)
+
+        // 从第二季进详情页：应自动补齐第一季和第三季
+        val fromS2 = resolver.resolveRelatedWorks(s2)
+        assertEquals(listOf("6001", "6003"), fromS2.map { it.series.id })
+        assertEquals("第1季", fromS2[0].season)
+        assertEquals("第3季", fromS2[1].season)
+
+        // 播完第一季自动无感连播应直接选中第二季
+        val next = resolver.resolve(s1)
+        assertNotNull(next)
+        assertEquals("6002", next!!.series.id)
+        assertEquals(NextDramaReason.NEXT_SEASON, next.reason)
+    }
 }

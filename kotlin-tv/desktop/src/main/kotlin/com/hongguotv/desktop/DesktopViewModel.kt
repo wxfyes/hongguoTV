@@ -635,18 +635,18 @@ class DesktopViewModel : Closeable {
         detailLoading = true
         detailError = null
         scope.launch {
+            // 并行拉取官方相关作品 + 同系列搜索补全（解决漫剧/短剧官方漏挂第二季的问题）
+            launch {
+                val rel =
+                    withContext(Dispatchers.IO) {
+                        runCatching { nextDramaResolver.resolveRelatedWorks(series) }.getOrDefault(emptyList())
+                    }
+                if (activeDetail?.series?.id == series.id) activeRelated = rel
+            }
             val result = withContext(Dispatchers.IO) { runCatching { repo.detail(series) } }
             detailLoading = false
             result.onSuccess { detail ->
                 activeDetail = detail
-                // 异步拉取相关季/作品
-                launch {
-                    val rel =
-                        withContext(Dispatchers.IO) {
-                            runCatching { repo.related(series.id) }.getOrDefault(emptyList())
-                        }
-                    if (activeDetail?.series?.id == series.id) activeRelated = rel
-                }
             }.onFailure { err ->
                 detailError = err.message ?: "加载详情失败"
             }

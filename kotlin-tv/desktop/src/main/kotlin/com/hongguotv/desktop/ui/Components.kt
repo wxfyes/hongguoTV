@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrokenImage
@@ -39,7 +40,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hongguotv.core.Series
 import com.hongguotv.desktop.ImageLoader
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun NetworkPoster(
@@ -227,7 +231,29 @@ fun SeriesGrid(
         return
     }
 
+    val gridState = rememberLazyGridState()
+    val latestOnLoadMore by rememberUpdatedState(onLoadMore)
+    var lastAutoLoadKey by remember { mutableStateOf("") }
+    val currentListKey = "${items.firstOrNull()?.id.orEmpty()}:${items.size}"
+
+    // 滚动接近底部（剩余 <= 1 行）或大屏首屏不足满屏时自动无感加载下一页，带同状态防重保护
+    LaunchedEffect(gridState, currentListKey, hasMore, isLoading, error) {
+        if (!hasMore || isLoading || error != null || latestOnLoadMore == null) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 0 && lastVisible >= total - 9
+        }.distinctUntilChanged().collect { nearBottom ->
+            if (nearBottom && lastAutoLoadKey != currentListKey) {
+                lastAutoLoadKey = currentListKey
+                latestOnLoadMore?.invoke()
+            }
+        }
+    }
+
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = 164.dp),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -266,13 +292,25 @@ fun SeriesGrid(
                         }
                         hasMore && onLoadMore != null -> {
                             OutlinedButton(
-                                onClick = onLoadMore,
+                                onClick = {
+                                    lastAutoLoadKey = ""
+                                    onLoadMore()
+                                },
                                 border = BorderStroke(1.dp, CinemaColors.Border),
                             ) {
                                 Text("加载更多", color = CinemaColors.TextPrimary)
                             }
                         }
                     }
+                }
+            }
+        } else if (items.size >= 12) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("— 已经到底啦 —", color = CinemaColors.TextMuted, fontSize = 12.sp)
                 }
             }
         }
