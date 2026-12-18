@@ -274,6 +274,7 @@ private fun MobileSettingsPanel(vm: MobileViewModel) {
             Spacer(Modifier.height(10.dp))
             SettingToggle("开启滚动弹幕", s.danmakuEnabled) { vm.updateSettings(s.copy(danmakuEnabled = it)) }
             SettingToggle("播完自动连播下一集", s.autoNextEpisode) { vm.updateSettings(s.copy(autoNextEpisode = it)) }
+            SettingToggle("播完自动连播下一季 / 相似剧", s.autoNextSeries) { vm.updateSettings(s.copy(autoNextSeries = it)) }
             SettingToggle("竖屏短剧默认铺满屏幕", s.fillPortraitScreen) { vm.updateSettings(s.copy(fillPortraitScreen = it)) }
         }
 

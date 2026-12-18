@@ -5,7 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -108,11 +108,11 @@ fun FeedScreen(vm: DesktopViewModel) {
                         }
                     }
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    if (series != null) player.togglePlayPause()
+                .pointerInput(series?.id) {
+                    detectTapGestures(
+                        onTap = { if (series != null) player.togglePlayPause() },
+                        onDoubleTap = { if (series != null) vm.enterCleanMode() },
+                    )
                 },
     ) {
         // 1. 视频画面

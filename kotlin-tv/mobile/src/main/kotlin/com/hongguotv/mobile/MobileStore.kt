@@ -24,6 +24,7 @@ data class MobileSettings(
     val playbackRate: Float = 1.0f,
     val danmakuEnabled: Boolean = true,
     val autoNextEpisode: Boolean = true,
+    val autoNextSeries: Boolean = true,
     val fillPortraitScreen: Boolean = true,
     val playbackRoute: String = "AUTO",
 )
@@ -145,6 +146,7 @@ class MobileStore(context: Context) {
                 playbackRate = o.optDouble("playbackRate", 1.0).toFloat().coerceIn(0.5f, 3.0f),
                 danmakuEnabled = o.optBoolean("danmakuEnabled", true),
                 autoNextEpisode = o.optBoolean("autoNextEpisode", true),
+                autoNextSeries = o.optBoolean("autoNextSeries", true),
                 fillPortraitScreen = o.optBoolean("fillPortraitScreen", true),
                 playbackRoute = o.optString("playbackRoute", "AUTO").ifBlank { "AUTO" },
             )
@@ -158,6 +160,7 @@ class MobileStore(context: Context) {
                 .put("playbackRate", s.playbackRate.toDouble())
                 .put("danmakuEnabled", s.danmakuEnabled)
                 .put("autoNextEpisode", s.autoNextEpisode)
+                .put("autoNextSeries", s.autoNextSeries)
                 .put("fillPortraitScreen", s.fillPortraitScreen)
                 .put("playbackRoute", s.playbackRoute)
         prefs.edit().putString("settings", o.toString()).apply()

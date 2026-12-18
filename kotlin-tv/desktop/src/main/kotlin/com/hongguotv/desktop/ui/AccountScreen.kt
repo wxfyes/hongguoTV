@@ -348,6 +348,15 @@ private fun SettingsPanel(vm: DesktopViewModel) {
                     colors = SwitchDefaults.colors(checkedTrackColor = CinemaColors.Accent),
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("播完自动连播下一季 / 相似剧", color = CinemaColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = s.autoNextSeries,
+                    onCheckedChange = { vm.updateSettings(s.copy(autoNextSeries = it)) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = CinemaColors.Accent),
+                )
+            }
         }
 
         SettingsCard(title = "桌面版更新与运行环境") {

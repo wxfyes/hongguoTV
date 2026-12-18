@@ -195,6 +195,26 @@ fun WindowScope.CleanPlayerViewport(
             )
         }
 
+        // 2.5 暂停时居中半透明播放图标
+        if (frame != null && !player.isPlaying && !vm.playerLoading && !player.isBuffering && vm.playerError == null) {
+            Box(
+                modifier =
+                    Modifier.align(Alignment.Center)
+                        .size(60.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.46f))
+                        .clickable { player.togglePlayPause() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "继续播放",
+                    tint = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.size(38.dp),
+                )
+            }
+        }
+
         // 3. 缓冲加载指示（仅真正缓冲超过 450ms 时出现）
         if (vm.playerLoading || player.isBuffering) {
             CircularProgressIndicator(

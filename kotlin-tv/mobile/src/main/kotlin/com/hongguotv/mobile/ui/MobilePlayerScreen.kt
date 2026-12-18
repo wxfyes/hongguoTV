@@ -112,8 +112,15 @@ fun MobilePlayerScreen(vm: MobileViewModel) {
                 .background(Color.Black)
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onTap = { showControls = !showControls },
-                        onDoubleTap = { vm.togglePlayPause() },
+                        onTap = {
+                            if (sheet != MobileSheet.NONE) sheet = MobileSheet.NONE
+                            else vm.togglePlayPause()
+                        },
+                        onDoubleTap = {
+                            if (sheet == MobileSheet.NONE) {
+                                showControls = !showControls
+                            }
+                        },
                     )
                 }
                 .pointerInput(detail?.series?.id, vm.playingEpisodeIndex) {
@@ -161,6 +168,26 @@ fun MobilePlayerScreen(vm: MobileViewModel) {
                 positionMs = vm.positionMs,
                 modifier = Modifier.fillMaxSize().padding(top = 68.dp, bottom = 140.dp),
             )
+        }
+
+        // 2.5 暂停时中央半透明播放图标（无论是否处于干净全屏模式，单击暂停即显示，再单击继续播放）
+        if (!vm.isPlaying && !vm.playerLoading && !vm.showBufferingIndicator && vm.playerError == null && sheet == MobileSheet.NONE) {
+            Box(
+                modifier =
+                    Modifier.align(Alignment.Center)
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.46f))
+                        .clickable { vm.togglePlayPause() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "继续播放",
+                    tint = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.size(46.dp),
+                )
+            }
         }
 
         // 3. 缓冲 / 错误浮层（无感连播短暂过渡不闪烁提示）
@@ -215,8 +242,8 @@ fun MobilePlayerScreen(vm: MobileViewModel) {
             }
         }
 
-        // 4. 顶部栏
-        if (showControls || !vm.isPlaying) {
+        // 4. 顶部栏（干净全屏下隐藏，双击屏幕可随时切回）
+        if (showControls) {
             Row(
                 modifier =
                     Modifier.fillMaxWidth()
@@ -246,7 +273,7 @@ fun MobilePlayerScreen(vm: MobileViewModel) {
                     val rend = vm.playingRendition
                     if (rend != null) {
                         Text(
-                            text = "${if (rend.quality > 0) "${rend.quality}P" else "默认"} · 上下滑切集 / 双击暂停",
+                            text = "${if (rend.quality > 0) "${rend.quality}P" else "默认"} · 上下滑切集 · 单击暂停 · 双击干净全屏",
                             color = Color.White.copy(alpha = 0.65f),
                             fontSize = 10.sp,
                         )
@@ -309,8 +336,8 @@ fun MobilePlayerScreen(vm: MobileViewModel) {
             }
         }
 
-        // 6. 底部进度条与控制栏
-        if (showControls || !vm.isPlaying) {
+        // 6. 底部进度条与控制栏（干净全屏下隐藏）
+        if (showControls) {
             Column(
                 modifier =
                     Modifier.fillMaxWidth()

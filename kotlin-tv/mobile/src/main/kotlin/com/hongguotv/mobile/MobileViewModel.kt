@@ -34,6 +34,8 @@ import com.hongguotv.core.DiscoveryGroup
 import com.hongguotv.core.DiscoverySelection
 import com.hongguotv.core.DramaCategory
 import com.hongguotv.core.EmptyPlaybackResponseException
+import com.hongguotv.core.NextDramaPick
+import com.hongguotv.core.NextDramaResolver
 import com.hongguotv.core.NoNewRecommendationsException
 import com.hongguotv.core.PlaybackDeviceSession
 import com.hongguotv.core.PlaybackRoutePreference
@@ -196,9 +198,25 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         val rendition: Rendition,
         val video: RemoteVideo,
     )
+    private data class PrefetchedNextSeries(
+        val fromSeriesId: String,
+        val pick: NextDramaPick,
+        val detail: Detail,
+        val firstEpisode: PrefetchedEpisode,
+    )
+    private val nextDramaResolver =
+        NextDramaResolver.fromRepository(
+            repo = repo,
+            accountProvider = { credentials },
+            groupsProvider = { discoverGroups },
+        )
     private var prefetchedNext: PrefetchedEpisode? = null
     private var prefetchTargetEpisodeId: String? = null
     private var prefetchJob: Job? = null
+    private var prefetchedNextSeries: PrefetchedNextSeries? = null
+    private var prefetchNextSeriesForId: String? = null
+    private var prefetchNextSeriesJob: Job? = null
+    private val sessionPlayedSeriesIds = linkedSetOf<String>()
     private var bufferingHintJob: Job? = null
 
     // --- 弹幕与评论 ---
@@ -840,14 +858,47 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         prefetchTargetEpisodeId = null
         prefetchedNext?.video?.close()
         prefetchedNext = null
+        clearNextSeriesPrefetch()
     }
 
-    /** 本集快播完（剩余 <= 15 秒）时在后台静默预缓下一集，单槽位不占额外内存。 */
+    private fun clearNextSeriesPrefetch() {
+        prefetchNextSeriesJob?.cancel()
+        prefetchNextSeriesJob = null
+        prefetchNextSeriesForId = null
+        prefetchedNextSeries?.firstEpisode?.video?.close()
+        prefetchedNextSeries = null
+    }
+
+    private fun rememberSessionSeries(seriesId: String) {
+        if (seriesId.isBlank()) return
+        sessionPlayedSeriesIds.remove(seriesId)
+        sessionPlayedSeriesIds.add(seriesId)
+        while (sessionPlayedSeriesIds.size > 60) {
+            val first = sessionPlayedSeriesIds.firstOrNull() ?: break
+            sessionPlayedSeriesIds.remove(first)
+        }
+    }
+
+    private fun buildExcludedSeriesIds(currentSeriesId: String): Set<String> {
+        val finishedFromHistory =
+            localHistory
+                .filter { it.episodeCount > 0 && it.episodeIndex + 1 >= it.episodeCount }
+                .map { it.series.id }
+        return sessionPlayedSeriesIds + finishedFromHistory + currentSeriesId
+    }
+
+    /** 本集快播完（剩余 <= 15 秒）时在后台静默预缓下一集；若已是尾集，提前预解析并缓冲下一季或相似题材第 1 集。 */
     private fun maybePrefetchNextEpisode() {
         val detail = playingDetail ?: return
-        val nextIndex = playingEpisodeIndex + 1
-        val nextEpId = detail.episodes.getOrNull(nextIndex) ?: return
         if (!isPlayerVisible && !isFeedActive) return
+        val nextIndex = playingEpisodeIndex + 1
+        val nextEpId = detail.episodes.getOrNull(nextIndex)
+        if (nextEpId == null) {
+            if (isPlayerVisible && settings.autoNextSeries && detail.episodes.isNotEmpty()) {
+                maybePrefetchNextSeries(detail)
+            }
+            return
+        }
         if (isPlayerVisible && !settings.autoNextEpisode) return
         if (prefetchTargetEpisodeId == nextEpId || prefetchedNext?.episodeId == nextEpId) return
 
@@ -863,25 +914,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
             scope.launch {
                 val prepared =
                     withContext(Dispatchers.IO) {
-                        val ladder =
-                            runCatching {
-                                repo.streamLadderWithCompatibility(
-                                    id = nextEpId,
-                                    metadataAhead = ahead,
-                                    speculative = false,
-                                    preferredQuality = preferredQuality.takeIf { it in 360..1080 },
-                                )
-                            }.getOrNull() ?: return@withContext null
-                        val candidates =
-                            (ladder.qualityUpgrades + ladder.playbackOrder(preferredQuality) + ladder.renditions)
-                                .distinctBy { "${it.quality}-${it.codec}-${it.url}" }
-                        for (r in candidates.take(3)) {
-                            val video = runCatching { RemoteVideo(repo.http, r.toStreamInfo()).prepare() }.getOrNull()
-                            if (video != null) {
-                                return@withContext PrefetchedEpisode(detail.series.id, nextEpId, ladder, r, video)
-                            }
-                        }
-                        null
+                        prepareEpisodeSlot(detail.series.id, nextEpId, ahead, preferredQuality)
                     }
                 if (prepared != null) {
                     if (playingDetail?.series?.id == detail.series.id &&
@@ -897,6 +930,68 @@ class MobileViewModel(private val appContext: Context) : Closeable {
             }
     }
 
+    private fun maybePrefetchNextSeries(detail: Detail) {
+        val seriesId = detail.series.id
+        if (prefetchNextSeriesForId == seriesId || prefetchedNextSeries?.fromSeriesId == seriesId) return
+        val dur = durationMs
+        val pos = positionMs
+        if (dur <= 10_000L || (dur - pos > 25_000L && pos < dur / 2)) return
+
+        clearNextSeriesPrefetch()
+        prefetchNextSeriesForId = seriesId
+        val excluded = buildExcludedSeriesIds(seriesId)
+        val preferredQuality = settings.maxQuality
+        prefetchNextSeriesJob =
+            scope.launch {
+                val prepared =
+                    withContext(Dispatchers.IO) {
+                        val pick = nextDramaResolver.resolve(detail.series, excluded) ?: return@withContext null
+                        val nextDetail = runCatching { repo.detail(pick.series) }.getOrNull() ?: return@withContext null
+                        val ep0 = nextDetail.episodes.firstOrNull() ?: return@withContext null
+                        val ahead = nextDetail.episodes.drop(1).take(2)
+                        val slot = prepareEpisodeSlot(nextDetail.series.id, ep0, ahead, preferredQuality) ?: return@withContext null
+                        PrefetchedNextSeries(seriesId, pick, nextDetail, slot)
+                    }
+                if (prepared != null) {
+                    if (isPlayerVisible &&
+                        playingDetail?.series?.id == seriesId &&
+                        playingEpisodeIndex == detail.episodes.lastIndex
+                    ) {
+                        prefetchedNextSeries = prepared
+                    } else {
+                        prepared.firstEpisode.video.close()
+                    }
+                }
+            }
+    }
+
+    private fun prepareEpisodeSlot(
+        seriesId: String,
+        episodeId: String,
+        ahead: List<String>,
+        preferredQuality: Int,
+    ): PrefetchedEpisode? {
+        val ladder =
+            runCatching {
+                repo.streamLadderWithCompatibility(
+                    id = episodeId,
+                    metadataAhead = ahead,
+                    speculative = false,
+                    preferredQuality = preferredQuality.takeIf { it in 360..1080 },
+                )
+            }.getOrNull() ?: return null
+        val candidates =
+            (ladder.qualityUpgrades + ladder.playbackOrder(preferredQuality) + ladder.renditions)
+                .distinctBy { "${it.quality}-${it.codec}-${it.url}" }
+        for (r in candidates.take(3)) {
+            val video = runCatching { RemoteVideo(repo.http, r.toStreamInfo()).prepare() }.getOrNull()
+            if (video != null) {
+                return PrefetchedEpisode(seriesId, episodeId, ladder, r, video)
+            }
+        }
+        return null
+    }
+
     private fun startEpisodePlayback(
         detail: Detail,
         episodeIndex: Int,
@@ -904,6 +999,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         preferredQuality: Int,
     ) {
         val episodeId = detail.episodes.getOrNull(episodeIndex) ?: return
+        rememberSessionSeries(detail.series.id)
         playJob?.cancel()
 
         // 命中提前预缓的下一集：零停止、零黑屏、零加载弹窗无感直接衔接播放！
@@ -1079,6 +1175,9 @@ class MobileViewModel(private val appContext: Context) : Closeable {
             saveCurrentProgress(forceCloud = true)
             playingEpisodeIndex += 1
             startEpisodePlayback(detail, playingEpisodeIndex, 0L, settings.maxQuality)
+        } else if (isPlayerVisible && settings.autoNextSeries) {
+            saveCurrentProgress(forceCloud = true)
+            continueToNextSeries(detail)
         } else {
             showToast("已是最后一集")
         }
@@ -1146,9 +1245,60 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         if (settings.autoNextEpisode && playingEpisodeIndex + 1 < detail.episodes.size) {
             playingEpisodeIndex += 1
             startEpisodePlayback(detail, playingEpisodeIndex, 0L, settings.maxQuality)
+        } else if (settings.autoNextSeries) {
+            continueToNextSeries(detail)
         } else {
             showToast("本剧已播完")
         }
+    }
+
+    /** 尾集播完或手动切过尾集时：优先零等待命中预缓的下一季/相似题材剧，未命中则即时检索连播。 */
+    private fun continueToNextSeries(currentDetail: Detail) {
+        val hit = prefetchedNextSeries?.takeIf { it.fromSeriesId == currentDetail.series.id }
+        if (hit != null) {
+            prefetchedNextSeries = null
+            prefetchNextSeriesForId = null
+            prefetchNextSeriesJob?.cancel()
+            prefetchNextSeriesJob = null
+
+            prefetchedNext?.video?.close()
+            prefetchedNext = hit.firstEpisode
+            prefetchTargetEpisodeId = hit.firstEpisode.episodeId
+
+            playingDetail = hit.detail
+            playingEpisodeIndex = 0
+            showToast(hit.pick.toastText())
+            startEpisodePlayback(hit.detail, 0, 0L, settings.maxQuality)
+            return
+        }
+
+        clearNextSeriesPrefetch()
+        playJob?.cancel()
+        playerLoading = true
+        playerError = null
+        playerStatusText = "正在寻找下一季或相似题材剧…"
+        val excluded = buildExcludedSeriesIds(currentDetail.series.id)
+        playJob =
+            scope.launch {
+                val resolved =
+                    withContext(Dispatchers.IO) {
+                        val pick = nextDramaResolver.resolve(currentDetail.series, excluded) ?: return@withContext null
+                        val nextDetail = runCatching { repo.detail(pick.series) }.getOrNull()
+                        if (nextDetail != null && nextDetail.episodes.isNotEmpty()) pick to nextDetail else null
+                    }
+                if (!isPlayerVisible || playingDetail?.series?.id != currentDetail.series.id) return@launch
+                if (resolved == null) {
+                    playerLoading = false
+                    playerStatusText = ""
+                    showToast("本剧已播完")
+                    return@launch
+                }
+                val (pick, nextDetail) = resolved
+                playingDetail = nextDetail
+                playingEpisodeIndex = 0
+                showToast(pick.toastText())
+                startEpisodePlayback(nextDetail, 0, 0L, settings.maxQuality)
+            }
     }
 
     // ==================== 弹幕与评论 ====================

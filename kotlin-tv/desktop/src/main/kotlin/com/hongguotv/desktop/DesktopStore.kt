@@ -25,6 +25,7 @@ data class DesktopSettings(
     val danmakuEnabled: Boolean = true,
     val danmakuOpacity: Float = 0.85f,
     val autoNextEpisode: Boolean = true,
+    val autoNextSeries: Boolean = true,
     val volume: Int = 100,
     val playbackRoute: String = "AUTO",
 )
@@ -159,6 +160,7 @@ class DesktopStore(
                 danmakuEnabled = o.optBoolean("danmakuEnabled", true),
                 danmakuOpacity = o.optDouble("danmakuOpacity", 0.85).toFloat().coerceIn(0.2f, 1.0f),
                 autoNextEpisode = o.optBoolean("autoNextEpisode", true),
+                autoNextSeries = o.optBoolean("autoNextSeries", true),
                 volume = o.optInt("volume", 100).coerceIn(0, 150),
                 playbackRoute = o.optString("playbackRoute", "AUTO").ifBlank { "AUTO" },
             )
@@ -174,6 +176,7 @@ class DesktopStore(
                 .put("danmakuEnabled", settings.danmakuEnabled)
                 .put("danmakuOpacity", settings.danmakuOpacity.toDouble())
                 .put("autoNextEpisode", settings.autoNextEpisode)
+                .put("autoNextSeries", settings.autoNextSeries)
                 .put("volume", settings.volume)
                 .put("playbackRoute", settings.playbackRoute)
         writeAtomic(settingsFile, o.toString(2))

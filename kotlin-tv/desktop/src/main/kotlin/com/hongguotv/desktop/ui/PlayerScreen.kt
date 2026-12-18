@@ -6,7 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -58,8 +59,10 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +72,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import com.hongguotv.desktop.DanmakuItem
 import com.hongguotv.desktop.DesktopViewModel
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private enum class PlayerDrawer {
     NONE,
@@ -92,10 +98,21 @@ fun PlayerScreen(vm: DesktopViewModel) {
     val detail = vm.playingDetail
     var drawer by remember { mutableStateOf(PlayerDrawer.NONE) }
     var showControls by remember { mutableStateOf(true) }
+    var lastPointerActivityAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showRateMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var draggingProgress by remember { mutableStateOf(false) }
     var dragSliderValue by remember { mutableFloatStateOf(0f) }
+
+    // 播放中鼠标静止 3 秒自动隐藏顶底控制栏，移动鼠标立即浮现
+    LaunchedEffect(lastPointerActivityAt, player.isPlaying, draggingProgress, showRateMenu, showQualityMenu) {
+        if (player.isPlaying && !draggingProgress && !showRateMenu && !showQualityMenu) {
+            delay(3000)
+            showControls = false
+        } else {
+            showControls = true
+        }
+    }
 
     val duration = player.durationMs.coerceAtLeast(1L)
     val currentPos =
@@ -107,10 +124,34 @@ fun PlayerScreen(vm: DesktopViewModel) {
             modifier =
                 Modifier.weight(1f)
                     .fillMaxHeight()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { showControls = !showControls },
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                when (event.type) {
+                                    PointerEventType.Enter, PointerEventType.Move -> {
+                                        showControls = true
+                                        lastPointerActivityAt = System.currentTimeMillis()
+                                    }
+                                    PointerEventType.Exit -> {
+                                        if (player.isPlaying && !draggingProgress && !showRateMenu && !showQualityMenu) {
+                                            showControls = false
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = {
+                                lastPointerActivityAt = System.currentTimeMillis()
+                                player.togglePlayPause()
+                            },
+                            onDoubleTap = { vm.enterCleanMode() },
+                        )
+                    },
         ) {
             // 1. 视频画面
             val frame = player.frame
@@ -131,6 +172,26 @@ fun PlayerScreen(vm: DesktopViewModel) {
                     opacity = vm.settings.danmakuOpacity,
                     modifier = Modifier.fillMaxSize().padding(top = 56.dp, bottom = 96.dp),
                 )
+            }
+
+            // 2.5 暂停时居中半透明播放图标
+            if (frame != null && !player.isPlaying && !vm.playerLoading && !player.isBuffering && vm.playerError == null) {
+                Box(
+                    modifier =
+                        Modifier.align(Alignment.Center)
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.48f))
+                            .clickable { player.togglePlayPause() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "继续播放",
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(46.dp),
+                    )
+                }
             }
 
             // 3. 加载/缓冲/错误浮层
@@ -228,7 +289,7 @@ fun PlayerScreen(vm: DesktopViewModel) {
                         val rend = vm.playingRendition
                         if (rend != null) {
                             Text(
-                                text = "${if (rend.quality > 0) "${rend.quality}P" else "默认"} · ${rend.codec.uppercase().ifBlank { "MP4" }} · 空格暂停 / ←→快进退 / C纯净无黑边 / F全屏 / D弹幕",
+                                text = "${if (rend.quality > 0) "${rend.quality}P" else "默认"} · ${rend.codec.uppercase().ifBlank { "MP4" }} · 单击暂停 / 双击纯净无黑边 / 空格暂停 / ←→快进退 / F全屏 / D弹幕",
                                 color = Color.White.copy(alpha = 0.65f),
                                 fontSize = 11.sp,
                             )
