@@ -9,6 +9,10 @@ on:
         description: 'Desktop version (e.g. 1.0.0)'
         required: false
         default: '1.0.0'
+      macos_runner:
+        description: 'macOS runner label (macos-latest=ARM64, macos-15-intel=x64)'
+        required: false
+        default: 'macos-latest'
 
 permissions:
   contents: write
@@ -195,7 +199,7 @@ jobs:
   build-macos:
     needs: [prepare-release]
     if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
-    runs-on: macos-15
+    runs-on: ${{ github.event.inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -212,7 +216,17 @@ jobs:
             v="${{ github.event.inputs.version }}"
             v="${v:-1.0.0}"
           fi
+          arch="$(uname -m)"
+          if [[ "$arch" == "arm64" ]]; then
+            vlc_arch="arm64"
+            pkg_arch="arm64"
+          else
+            vlc_arch="intel64"
+            pkg_arch="x64"
+          fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "vlc_arch=$vlc_arch" >> "$GITHUB_OUTPUT"
+          echo "pkg_arch=$pkg_arch" >> "$GITHUB_OUTPUT"
       - name: Generate macOS icon (.icns)
         run: |
           mkdir -p kotlin-tv/desktop/icons "$RUNNER_TEMP/icon.iconset"
@@ -222,10 +236,11 @@ jobs:
             sips -z $sz2 $sz2 assets/brand/logo-pixel.png --out "$RUNNER_TEMP/icon.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
           done
           iconutil -c icns "$RUNNER_TEMP/icon.iconset" -o kotlin-tv/desktop/icons/icon.icns
-      - name: Bundle macOS ARM64 libvlc runtime (Strategy A)
+      - name: Bundle macOS libvlc runtime (Strategy A)
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/vlc-arm64.dmg" "https://download.videolan.org/pub/videolan/vlc/${VLC_VERSION}/macosx/vlc-${VLC_VERSION}-arm64.dmg"
-          hdiutil attach "$RUNNER_TEMP/vlc-arm64.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/vlc-mnt"
+          vlc_arch="${{ steps.ver.outputs.vlc_arch }}"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/vlc-${vlc_arch}.dmg" "https://download.videolan.org/pub/videolan/vlc/${VLC_VERSION}/macosx/vlc-${VLC_VERSION}-${vlc_arch}.dmg"
+          hdiutil attach "$RUNNER_TEMP/vlc-${vlc_arch}.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/vlc-mnt"
           mkdir -p kotlin-tv/desktop/resources/macos/vlc/lib kotlin-tv/desktop/resources/macos/vlc/plugins
           cp -a "$RUNNER_TEMP/vlc-mnt/VLC.app/Contents/MacOS/lib/"*.dylib kotlin-tv/desktop/resources/macos/vlc/lib/
           cp -a "$RUNNER_TEMP/vlc-mnt/VLC.app/Contents/MacOS/plugins/"* kotlin-tv/desktop/resources/macos/vlc/plugins/
@@ -244,8 +259,9 @@ jobs:
           ./kotlin-tv/gradlew -p kotlin-tv :desktop:packageDmg --console=plain
           mkdir -p desktop-dist
           ver="$HONGGUOTV_DESKTOP_VERSION"
+          pkg_arch="${{ steps.ver.outputs.pkg_arch }}"
           dmg="$(ls kotlin-tv/desktop/build/compose/binaries/main/dmg/*.dmg | head -n 1)"
-          cp "$dmg" "desktop-dist/HongguoTV-Desktop-${ver}-macos-arm64.dmg"
+          cp "$dmg" "desktop-dist/HongguoTV-Desktop-${ver}-macos-${pkg_arch}.dmg"
       - name: Upload macOS assets to Release
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'desktop-v') && github.repository == 'wxfyes/hongguoTV'
         env:
