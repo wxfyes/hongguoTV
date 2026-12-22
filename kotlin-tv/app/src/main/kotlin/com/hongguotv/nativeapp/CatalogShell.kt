@@ -18,12 +18,12 @@ internal interface HandlesHorizontalKeys
 internal class CatalogShell(context: Context, private val phone: (View) -> Unit = {}, private val navigate: (Int) -> Unit) : LinearLayout(context) {
     val body = LinearLayout(context).apply { orientation = VERTICAL }
     private val rail = LinearLayout(context).apply { orientation = VERTICAL }
-    private val destinations = listOf(0 to "首页", 8 to "随心看", 1 to "找剧", 7 to "搜索", 2 to "排行榜", 3 to "我的", 9 to "扫码", 6 to "设置")
+    private val destinations = listOf(0 to "首页", 8 to "随心看", 1 to "找剧", 7 to "搜索", 2 to "排行榜", 3 to "我的", 10 to "影视", 11 to "直播", 9 to "扫码", 6 to "设置")
     private val buttons = mutableListOf<TextView>()
     private var remembered: View? = null
     private var selectedDestination = 0
     val navigation: List<TextView>
-        get() = (0..8).map { index -> buttons[destinations.indexOfFirst { it.first == if (index in 3..5) 3 else index }] }
+        get() = (0..11).map { index -> buttons[destinations.indexOfFirst { it.first == if (index in 3..5) 3 else index }] }
 
     val hasNavigationFocus: Boolean get() = rail.hasFocus()
 
@@ -33,7 +33,7 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
         val compact = resources.configuration.screenHeightDp < 480
         orientation = HORIZONTAL
         setBackgroundColor(TvStyle.background)
-        rail.setPadding(dp(12), dp(if (compact) 12 else 20), dp(12), dp(if (compact) 12 else 16))
+        rail.setPadding(dp(12), dp(if (compact) 8 else 16), dp(12), dp(if (compact) 8 else 14))
         rail.setBackgroundColor(TvStyle.background)
         rail.addView(ImageView(context).apply {
             setImageResource(R.drawable.brand_mark)
@@ -41,21 +41,26 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
             contentDescription = "hongguoTV"
             isFocusable = false
             (drawable as? android.graphics.drawable.BitmapDrawable)?.isFilterBitmap = false
-        }, LayoutParams(-1, dp(if (compact) 40 else 56)).apply { bottomMargin = dp(if (compact) 12 else 24) })
+        }, LayoutParams(-1, dp(if (compact) 30 else 48)).apply { bottomMargin = dp(if (compact) 6 else 16) })
         destinations.forEach { (index, label) ->
             if (index == 9) rail.addView(Space(context), LayoutParams(1, 0, 1f))
             val button = TextView(context).apply {
                 id = View.generateViewId()
                 text = label
                 if (index == 9) contentDescription = "手机扫码控制"
-                textSize = if (compact) 13f else 14f
+                textSize = if (compact) 12f else 14f
                 maxLines = 1
                 isFocusable = true
                 isClickable = true
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(if (compact) 6 else 10), dp(8), dp(if (compact) 6 else 10))
+                setPadding(dp(10), dp(if (compact) 3 else 8), dp(8), dp(if (compact) 3 else 8))
                 compoundDrawablePadding = dp(9)
-                setCompoundDrawablesWithIntrinsicBounds(TvGlyph(index, dp(18), TvStyle.muted), null, null, null)
+                val glyphKind = when (index) {
+                    10 -> 20
+                    11 -> 21
+                    else -> index
+                }
+                setCompoundDrawablesWithIntrinsicBounds(TvGlyph(glyphKind, dp(if (compact) 16 else 18), TvStyle.muted), null, null, null)
                 isSelected = index == selectedDestination
                 fun paint() {
                     paintNavigation(this)
@@ -65,7 +70,7 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
                 paint()
             }
             buttons += button
-            rail.addView(button, LayoutParams(-1, dp(if (compact) 28 else 38)).apply { bottomMargin = dp(if (compact) 2 else 6) })
+            rail.addView(button, LayoutParams(-1, dp(if (compact) 26 else 36)).apply { bottomMargin = dp(if (compact) 2 else 5) })
         }
         val railScroll = ScrollView(context).apply {
             isFillViewport = true

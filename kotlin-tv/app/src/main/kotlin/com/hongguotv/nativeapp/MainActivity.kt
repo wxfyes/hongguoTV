@@ -30,6 +30,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.PlayerView
 import com.hongguotv.core.*
+import com.hongguotv.nativeapp.live.LiveHubScreen
+import com.hongguotv.nativeapp.tvbox.TvBoxEngine
+import com.hongguotv.nativeapp.tvbox.VodScreen
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
@@ -81,18 +84,34 @@ class MainActivity : Activity() {
     private fun phoneControl(body: JSONObject): JSONObject {
         val action = body.getString("action")
         val active = screen == "player" && detail != null
-        if (action == "status") return JSONObject()
-            .put("active", active).put("title", if (active) detail?.series?.title.orEmpty() else "")
-            .put("episode", if (active) episodeIndex + 1 else 0)
-            .put("episodes", if (active) detail?.episodes?.size ?: 0 else 0)
-            .put("position", if (active) currentPosition() else 0)
-            .put("duration", if (active) player?.duration?.coerceAtLeast(0) ?: 0 else 0)
-            .put("playing", active && player?.isPlaying == true)
-            .put("speed", library.playbackSpeed).put("quality", library.maxQuality)
-            .put("scope", cloudAccount.historyScope).put("account", cloudAccount.accountLabel)
-            .put("signedIn", cloudAccount.signedIn).put("accountStatus", cloudAccount.status)
-            .put("message", phoneCatalog.message).put("reservation", phoneCatalog.reservationStatus())
-            .put("catalogRevision", phoneCatalog.revision).put("favorite", phoneCatalog.favoriteStatus())
+        if (action == "status") {
+            TvBoxEngine.ensureInit(this, this)
+            return JSONObject()
+                .put("active", active).put("title", if (active) detail?.series?.title.orEmpty() else "")
+                .put("episode", if (active) episodeIndex + 1 else 0)
+                .put("episodes", if (active) detail?.episodes?.size ?: 0 else 0)
+                .put("position", if (active) currentPosition() else 0)
+                .put("duration", if (active) player?.duration?.coerceAtLeast(0) ?: 0 else 0)
+                .put("playing", active && player?.isPlaying == true)
+                .put("speed", library.playbackSpeed).put("quality", library.maxQuality)
+                .put("scope", cloudAccount.historyScope).put("account", cloudAccount.accountLabel)
+                .put("signedIn", cloudAccount.signedIn).put("accountStatus", cloudAccount.status)
+                .put("message", phoneCatalog.message).put("reservation", phoneCatalog.reservationStatus())
+                .put("catalogRevision", phoneCatalog.revision).put("favorite", phoneCatalog.favoriteStatus())
+                .put("tvBoxUrl", TvBoxEngine.store.tvBoxConfigUrl)
+                .put("liveUrl", TvBoxEngine.store.customLiveUrl)
+        }
+        if (action == "saveSources") {
+            TvBoxEngine.ensureInit(this, this)
+            val tvUrl = body.optString("tvBoxUrl").trim().take(512)
+            val liveUrl = body.optString("liveUrl").trim().take(512)
+            TvBoxEngine.updateConfigUrl(tvUrl)
+            TvBoxEngine.store.customLiveUrl = liveUrl
+            TvBoxEngine.store.selectedLiveSourceUrl = liveUrl
+            vodScreen?.reloadFromConfig()
+            liveHubScreen?.reloadFromConfig()
+            return JSONObject().put("message", "已保存影视与直播配置，电视正在刷新")
+        }
         if (action == "account") {
             tvTools.close()
             cloudAccount.show()
@@ -292,6 +311,8 @@ class MainActivity : Activity() {
     private val discoveryBrowser = DiscoveryBrowserState()
     private var discoveryScreen: DiscoveryScreen? = null
     private var rankingScreen: RankingScreen? = null
+    private var vodScreen: VodScreen? = null
+    private var liveHubScreen: LiveHubScreen? = null
     private lateinit var tvTools: TvTools
     private lateinit var updater: AppUpdater
 
@@ -903,6 +924,10 @@ class MainActivity : Activity() {
         discoveryScreen = null
         rankingScreen?.close()
         rankingScreen = null
+        vodScreen?.close()
+        vodScreen = null
+        liveHubScreen?.close()
+        liveHubScreen = null
         continuousCatalog?.let { view ->
             view.capture()?.let { continuousPositions[continuousKey] = it }
             view.close()
@@ -1187,6 +1212,24 @@ class MainActivity : Activity() {
         val container = shell.body
         if (tab != 0 && tab != 8 && foreground && library.isLoaded && !favoriteMonitor.running)
             main.post { if (foreground && screen == "catalog") favoriteMonitor.check() }
+        if (tab == 10) {
+            favoriteMonitor.stop()
+            val vod = VodScreen(this, tvTools, ::loadCover) { anchor -> phoneConsole.show(anchor) }
+            vodScreen = vod
+            container.addView(vod, lp(-1, 0).apply { weight = 1f })
+            if (focusNav) nav[10].requestFocus()
+            vod.start(focusNav)
+            return
+        }
+        if (tab == 11) {
+            favoriteMonitor.stop()
+            val live = LiveHubScreen(this, tvTools) { anchor -> phoneConsole.show(anchor) }
+            liveHubScreen = live
+            container.addView(live, lp(-1, 0).apply { weight = 1f })
+            if (focusNav) nav[11].requestFocus()
+            live.start(focusNav)
+            return
+        }
         if (tab == 6) {
             val body = column()
             container.addView(body, lp(-1, 0).apply { weight = 1f })

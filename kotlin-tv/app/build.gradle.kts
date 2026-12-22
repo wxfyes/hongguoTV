@@ -28,8 +28,8 @@ android {
         if (!legacyAudio) minSdk = 23
         buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 61
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.40"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 62
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.41"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {
@@ -93,6 +93,8 @@ dependencies {
     }
     implementation("androidx.core:core:1.8.0")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("org.jsoup:jsoup:1.18.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     if (legacyAudio) implementation(project(":decoder-ffmpeg"))
