@@ -15,17 +15,30 @@ internal fun VideoTracks.Track.videoFormat(): Format = Format.Builder()
     .setSampleMimeType(CodecCapabilities.mime(fourcc)).setCodecs(codecs)
     .setWidth(width).setHeight(height).build()
 
+/** Android's OMX store (including Android 6.0 TVs and Waydroid) marks OMX.google.* as neither
+ * vendor nor hardware and never sets API 29's softwareOnly flag, which would otherwise block
+ * software HEVC fallback on overstated hvc1.1.6.L186 streams. */
+@get:UnstableApi
+internal val MediaCodecInfo.isSoftwareDecoder: Boolean
+    get() = softwareOnly || (!hardwareAccelerated && !vendor)
+
+@UnstableApi
+internal fun supportsVideoSizeWithPortraitSwap(codec: MediaCodecInfo, format: Format): Boolean {
+    if (format.width <= 0 || format.height <= 0 || codec.capabilities?.videoCapabilities == null) return true
+    val rate = format.frameRate.toDouble()
+    return codec.isVideoSizeAndRateSupportedV21(format.width, format.height, rate) ||
+        (format.height > format.width && codec.isVideoSizeAndRateSupportedV21(format.height, format.width, rate))
+}
+
 /** Software may ignore an overstated level, but a known profile/size mismatch is not equivalent. */
 @UnstableApi
 internal fun supportsSoftwareProfile(codec: MediaCodecInfo, format: Format): Boolean =
-    codec.softwareOnly &&
+    codec.isSoftwareDecoder &&
         (codec.profileLevels.isEmpty() || codec.isFormatFunctionallySupported(format))
 
 @UnstableApi
 internal fun supportsSoftwareFormat(codec: MediaCodecInfo, format: Format): Boolean =
-    supportsSoftwareProfile(codec, format) &&
-        (format.width <= 0 || format.height <= 0 || codec.capabilities?.videoCapabilities == null ||
-            codec.isVideoSizeAndRateSupportedV21(format.width, format.height, format.frameRate.toDouble()))
+    supportsSoftwareProfile(codec, format) && supportsVideoSizeWithPortraitSwap(codec, format)
 
 @UnstableApi
 internal fun videoDecoderCandidates(
@@ -34,9 +47,9 @@ internal fun videoDecoderCandidates(
     mode: VideoDecoderMode,
 ): List<MediaCodecInfo> = orderVideoDecoders(
     candidates.filter {
-        if (it.softwareOnly) supportsSoftwareFormat(it, format) else mode != VideoDecoderMode.SOFTWARE_ONLY
+        if (it.isSoftwareDecoder) supportsSoftwareFormat(it, format) else mode != VideoDecoderMode.SOFTWARE_ONLY
     },
-    { it.softwareOnly }, { it.hardwareAccelerated }, { it.isFormatSupported(format) },
+    { it.isSoftwareDecoder }, { it.hardwareAccelerated }, { it.isFormatSupported(format) },
 ) { supportsCompatibleHevc(it, format, mode) }
 
 /** The source commonly declares Main@L6.2 even for small SDR video. Only relax that known
@@ -68,7 +81,7 @@ internal fun videoDecoderSupport(track: VideoTracks.Track, mode: VideoDecoderMod
             VideoDecoderSupport(CodecCapabilities.supports(track), mode == VideoDecoderMode.SOFTWARE_ONLY)
         } else {
             val candidates = videoDecoderCandidates(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false), format, mode)
-            VideoDecoderSupport(candidates.isNotEmpty(), candidates.isNotEmpty() && candidates.all { it.softwareOnly })
+            VideoDecoderSupport(candidates.isNotEmpty(), candidates.isNotEmpty() && candidates.all { it.isSoftwareDecoder })
         }
     } catch (_: Exception) {
         // A broken ROM query must not become a global ban. The renderer applies the final filter.

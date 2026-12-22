@@ -50,7 +50,7 @@ internal fun <T> orderVideoDecoders(
 internal fun supportsHevcWithoutLevel(codec: MediaCodecInfo, format: Format): Boolean =
     codec.hardwareAccelerated && format.sampleMimeType == MimeTypes.VIDEO_H265 &&
         format.width > 0 && format.height > 0 && codec.isFormatFunctionallySupported(format) &&
-        codec.isVideoSizeAndRateSupportedV21(format.width, format.height, format.frameRate.toDouble())
+        supportsVideoSizeWithPortraitSwap(codec, format)
 
 @UnstableApi
 private class PlaybackVideoRenderer(
@@ -64,11 +64,16 @@ private class PlaybackVideoRenderer(
         format: Format,
         requiresSecureDecoder: Boolean,
     ): List<MediaCodecInfo> {
-        val candidates = videoDecoderCandidates(
-            super.getDecoderInfos(mediaCodecSelector, format, requiresSecureDecoder),
-            format, videoDecoderMode(),
-        )
-        android.util.Log.i("HGPlayback", "videoCandidates mode=${videoDecoderMode()} mime=${format.sampleMimeType} " +
+        val raw = super.getDecoderInfos(mediaCodecSelector, format, requiresSecureDecoder)
+        val mode = videoDecoderMode()
+        val filtered = videoDecoderCandidates(raw, format, mode)
+        // 老款 Android 6 电视 ROM 的静态能力表常漏报竖屏或 OMX.google 软解标志；
+        // 若严格过滤后为空但设备本身存在对应 MIME 解码器，放行软解/兜底候选交给 Media3 真机尝试初始化。
+        val candidates =
+            if (filtered.isNotEmpty() || raw.isEmpty()) filtered
+            else if (mode == VideoDecoderMode.SOFTWARE_ONLY) raw.filter { it.isSoftwareDecoder }
+            else raw.filter { it.isSoftwareDecoder }.ifEmpty { raw }
+        android.util.Log.i("HGPlayback", "videoCandidates mode=$mode mime=${format.sampleMimeType} " +
             "codecs=${format.codecs} size=${format.width}x${format.height} decoders=${candidates.joinToString { it.name }}")
         return candidates
     }
@@ -103,7 +108,7 @@ private class PlaybackVideoRenderer(
         super.onCodecInitialized(name, configuration, initializedTimestampMs, initializationDurationMs)
         initializedMode = videoDecoderMode()
         diagnostics?.videoDecoder = configuration.codecInfo.let {
-            ActiveVideoDecoder(name, it.hardwareAccelerated, it.softwareOnly)
+            ActiveVideoDecoder(name, it.hardwareAccelerated, it.isSoftwareDecoder)
         }
     }
 
@@ -138,7 +143,7 @@ private class PlaybackRenderers(
         // Media3 uses this selector for both track capabilities and codec initialization.
         val videoSelector = MediaCodecSelector { mimeType, secure, tunneling ->
             val candidates = mediaCodecSelector.getDecoderInfos(mimeType, secure, tunneling)
-            if (videoDecoderMode() == VideoDecoderMode.SOFTWARE_ONLY) candidates.filter { it.softwareOnly } else candidates
+            if (videoDecoderMode() == VideoDecoderMode.SOFTWARE_ONLY) candidates.filter { it.isSoftwareDecoder } else candidates
         }
         // The only bundled extension is the Android 5 audio renderer.
         out += PlaybackVideoRenderer(

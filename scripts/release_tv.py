@@ -16,9 +16,9 @@ PACKAGE = 'com.family.hongguotv'
 CERTIFICATE = 'ea9880a38d9c75eb88f074b2bddf82a9d63509798504930366485489be226b22'
 ROOT = Path(__file__).resolve().parents[1]
 NOTES = (
-    '- 全新全幅红果 TV 桌面大图横幅图标（暖红渐变 + 立体红果播放徽标），电视桌面展示更清晰大气。\n'
-    '- 完整包含 0.16.37 全部修复（Android 6.0 找剧/推荐 HEIC 封面全出图、海信 VIDAA 竖屏/单档流防误杀兜底、上游抗 WAF 搜索/详情直连）。\n'
-    '- 支持国内免外网自动镜像（ghfast.top / gh-proxy.org）一键应用内在线更新。'
+    '- 修复海信 VIDAA 等 Android 6.0 电视播放虚标等级 HEVC（hvc1.1.6.L186）竖屏剧集时，因 OMX.google 软解未识别与竖屏宽高校验导致偶发分集无法播放（DECODER_INIT_FAILED）的问题。\n'
+    '- 融合上游 PR #228 软解识别修复，并在老款 ROM 静态能力表残缺时增加软解兜底回退。\n'
+    '- 包含全新红果 TV 全幅大图横幅、Android 6.0 海报 HEIC 归一化与免外网国内镜像更新。'
 )
 
 
