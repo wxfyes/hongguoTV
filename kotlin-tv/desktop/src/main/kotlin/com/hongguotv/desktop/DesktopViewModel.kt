@@ -21,6 +21,7 @@ import com.hongguotv.core.DiscoveryGroup
 import com.hongguotv.core.DiscoverySelection
 import com.hongguotv.core.DramaCategory
 import com.hongguotv.core.EmptyPlaybackResponseException
+import com.hongguotv.core.LongDramaCatalog
 import com.hongguotv.core.NextDramaPick
 import com.hongguotv.core.NextDramaResolver
 import com.hongguotv.core.NoNewRecommendationsException
@@ -164,6 +165,7 @@ class DesktopViewModel : Closeable {
     // --- 搜索 ---
     var searchQuery by mutableStateOf("")
     var searchType by mutableStateOf(ContentType.SHORT)
+    var searchLongDrama by mutableStateOf(false)
     var searchSuggestions by mutableStateOf<List<String>>(emptyList())
     var searchHistory by mutableStateOf(store.loadSearchHistory())
     var searchItems by mutableStateOf<List<Series>>(emptyList())
@@ -519,6 +521,13 @@ class DesktopViewModel : Closeable {
         loadDiscover(reset = true)
     }
 
+    fun openDiscoverLongDramaGenre() {
+        currentTab = NavTab.DISCOVER
+        activeDetail = null
+        discoverSelection = DiscoverySelection().choose("genre", LongDramaCatalog.GENRE_ID)
+        loadDiscover(reset = true)
+    }
+
     fun chooseDiscoverFilter(type: String, id: String) {
         discoverSelection = discoverSelection.choose(type, id)
         loadDiscover(reset = true)
@@ -608,8 +617,15 @@ class DesktopViewModel : Closeable {
         searchLoading = true
         searchError = null
         val type = searchType
+        val isLong = searchLongDrama
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { repo.search(q, nextPage, type) } }
+            val result =
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (isLong) repo.searchLongDrama(q, nextPage)
+                        else repo.search(q, nextPage, type)
+                    }
+                }
             searchLoading = false
             result.onSuccess { page ->
                 searchPage = nextPage

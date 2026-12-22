@@ -249,8 +249,9 @@ constructor(
         val identity: PlaybackDeviceSession.Profile,
     )
 
-    private val searchCursors = linkedMapOf<Triple<ContentType, String, Int>, SearchCursor>()
+    private val searchCursors = linkedMapOf<Triple<Int, String, Int>, SearchCursor>()
     private val appSearchRoutes = linkedSetOf<Pair<ContentType?, String>>()
+    @Volatile private var lastDiscoveryGenres: List<DiscoveryFilter> = LongDramaCatalog.defaultBaseGenres
     @Volatile private var webDetailBlockedUntil = 0L
     private var searchSigner: Pair<PlaybackDeviceSession.Profile, Signer>? = null
     // Search uses the registered anonymous identity, never cookies from an account client.
@@ -537,6 +538,9 @@ constructor(
             ?: fetchFilteredDiscovery(selection, cursor)
 
     private fun fetchFilteredDiscovery(selection: DiscoverySelection, cursor: DiscoveryCursor?): FilteredDiscoveryPage {
+        if (LongDramaCatalog.isLongDrama(selection)) {
+            return fetchLongDramaDiscovery(selection, cursor)
+        }
         val values = VendorConstants.device.toMutableMap()
         for (key in
             listOf(
@@ -552,9 +556,63 @@ constructor(
                 values,
                 selection.request(cursor).toString().toByteArray(Charsets.UTF_8),
             )
-        return FilteredDiscoveryParser.parse(
-            text(signed.url, signed, retryDelaysMillis = listOf(700L)),
-            cursor,
+        val parsed =
+            FilteredDiscoveryParser.parse(
+                text(signed.url, signed, retryDelaysMillis = listOf(700L)),
+                cursor,
+            )
+        parsed.groups.firstOrNull { it.type == "genre" }?.options
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { lastDiscoveryGenres = it }
+        return parsed.copy(groups = LongDramaCatalog.withLongDramaGenre(parsed.groups))
+    }
+
+    private fun fetchLongDramaDiscovery(
+        selection: DiscoverySelection,
+        cursor: DiscoveryCursor?,
+    ): FilteredDiscoveryPage {
+        val query = LongDramaCatalog.queryFor(selection)
+        val startPage = cursor?.page ?: 1
+        var currentPage = startPage
+        val collected = mutableListOf<Series>()
+        var hasMore = false
+        // 过滤无正片集数的杂项卡片后，若单页过少且服务端有后续页，最多顺手补拉 1 页。
+        for (attempt in 0..1) {
+            val pageResult =
+                tabSearch(
+                    keyword = query,
+                    page = currentPage,
+                    tabType = LongDramaCatalog.SEARCH_TAB,
+                    missingError = { SearchUnavailableException("长剧频道暂不可用，请稍后重试") },
+                    prioritizeTitle = false,
+                    requireEpisodes = true,
+                )
+            collected += pageResult.items
+            hasMore = pageResult.hasMore && currentPage < 100
+            if (collected.size >= 8 || !hasMore) break
+            currentPage++
+        }
+        val items = collected.distinctBy { it.id }
+        val next =
+            if (hasMore) {
+                val nextPage = currentPage + 1
+                val nextOffset = maxOf((cursor?.offset ?: 0) + 1, currentPage * 20)
+                DiscoveryCursor(nextOffset, "long_drama:$query", nextPage)
+            } else null
+        val groups = if (cursor == null) LongDramaCatalog.buildGroups(lastDiscoveryGenres) else emptyList()
+        return FilteredDiscoveryPage(items, groups, next)
+    }
+
+    /** 搜索红果原生「影视」频道（tab_type = 21），专注返回有正片集数的电视剧/长剧/电影。 */
+    fun searchLongDrama(keyword: String, page: Int = 1): CatalogPage {
+        require(keyword.isNotBlank() && keyword.length <= 80 && page in 1..100)
+        return tabSearch(
+            keyword = keyword.trim(),
+            page = page,
+            tabType = LongDramaCatalog.SEARCH_TAB,
+            missingError = { SearchUnavailableException("长剧搜索暂不可用，请稍后重试") },
+            prioritizeTitle = true,
+            requireEpisodes = true,
         )
     }
 
@@ -692,7 +750,24 @@ constructor(
         return CatalogPage(items, rows.length() > 0 && page < 100 && more)
     }
 
-    private fun appSearch(keyword: String, page: Int, type: ContentType): CatalogPage {
+    private fun appSearch(keyword: String, page: Int, type: ContentType): CatalogPage =
+        tabSearch(
+            keyword = keyword,
+            page = page,
+            tabType = type.searchTab,
+            missingError = { SearchTabMissingException(type) },
+            prioritizeTitle = true,
+            requireEpisodes = false,
+        )
+
+    private fun tabSearch(
+        keyword: String,
+        page: Int,
+        tabType: Int,
+        missingError: () -> SearchUnavailableException,
+        prioritizeTitle: Boolean,
+        requireEpisodes: Boolean,
+    ): CatalogPage {
         RequestScope.ensureActive()
         val identity = playbackSession.profile(searchHttp)
         val values = identity.values.toMutableMap()
@@ -708,20 +783,20 @@ constructor(
             val now = clock()
             searchCursors.entries.removeAll {
                 now - it.value.updatedAt !in 0..300000 || it.value.identity !== identity ||
-                    (page == 1 && it.key.first == type && it.key.second == keyword)
+                    (page == 1 && it.key.first == tabType && it.key.second == keyword)
             }
-            searchCursors[Triple(type, keyword, page - 1)]
+            searchCursors[Triple(tabType, keyword, page - 1)]
         }
         if (page > 1 && cursor == null) throw SearchSessionExpiredException()
         if (cursor != null && !cursor.hasMore) {
-            rememberSearchCursor(type, keyword, page, cursor.copy(updatedAt = clock()))
+            rememberSearchCursor(tabType, keyword, page, cursor.copy(updatedAt = clock()))
             return CatalogPage(emptyList(), false)
         }
         values.putAll(linkedMapOf(
             "query" to keyword,
             "count" to "20",
             "offset" to (cursor?.offset ?: ((page - 1) * 20)).toString(),
-            "tab_type" to type.searchTab.toString(),
+            "tab_type" to tabType.toString(),
             "bookshelf_search_plan" to "4",
             "use_correct" to "true",
             "user_is_login" to "0",
@@ -739,21 +814,28 @@ constructor(
             if (identity.cookie.isNotBlank()) header("Cookie", identity.cookie)
         }
         val result = try {
-            SearchPayload.parse(fetchOnce(request, searchHttp, refreshTicket = false), type, keyword)
+            SearchPayload.parseTab(
+                body = fetchOnce(request, searchHttp, refreshTicket = false),
+                tabType = tabType,
+                missingError = missingError,
+                keyword = keyword,
+                prioritizeTitle = prioritizeTitle,
+                requireEpisodes = requireEpisodes,
+            )
         } catch (missing: SearchTabMissingException) {
-            rememberSearchCursor(type, keyword, page, SearchCursor("", "", null, clock(), false, identity))
+            rememberSearchCursor(tabType, keyword, page, SearchCursor("", "", null, clock(), false, identity))
             throw missing
         }
-        rememberSearchCursor(type, keyword, page, SearchCursor(
+        rememberSearchCursor(tabType, keyword, page, SearchCursor(
             result.searchId, result.passback, result.nextOffset, clock(), result.hasMore, identity,
         ))
         return CatalogPage(result.items, result.hasMore && page < 100)
     }
 
-    private fun rememberSearchCursor(type: ContentType, keyword: String, page: Int, cursor: SearchCursor) {
+    private fun rememberSearchCursor(tabType: Int, keyword: String, page: Int, cursor: SearchCursor) {
         synchronized(searchCursors) {
             RequestScope.ensureActive()
-            searchCursors[Triple(type, keyword, page)] = cursor
+            searchCursors[Triple(tabType, keyword, page)] = cursor
             while (searchCursors.size > 100) searchCursors.remove(searchCursors.keys.first())
         }
     }

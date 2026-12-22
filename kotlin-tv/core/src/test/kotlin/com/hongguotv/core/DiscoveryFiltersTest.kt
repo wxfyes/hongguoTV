@@ -166,5 +166,98 @@ class DiscoveryFiltersTest {
             "重生",
             result.groups.single { it.type == "category_dim_role" }.options.single().label,
         )
+        assertTrue(
+            result.groups.single { it.type == "genre" }.options.any {
+                it.id == LongDramaCatalog.GENRE_ID && it.label == LongDramaCatalog.GENRE_LABEL
+            }
+        )
+    }
+
+    @Test
+    fun longDramaDiscoveryAndSearchUseFilmTabAndFilterUnplayableCards() {
+        val seenQueries = mutableListOf<Pair<String, String>>()
+        val http =
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    assertEquals("/reading/bookapi/search/tab/v", req.url.encodedPath)
+                    seenQueries += req.url.queryParameter("tab_type").orEmpty() to req.url.queryParameter("query").orEmpty()
+                    val body =
+                        JSONObject()
+                            .put("code", 0)
+                            .put(
+                                "search_tabs",
+                                JSONArray()
+                                    .put(
+                                        JSONObject()
+                                            .put("tab_type", 21)
+                                            .put("has_more", true)
+                                            .put("search_id", "sid-1")
+                                            .put("next_offset", "20")
+                                            .put(
+                                                "data",
+                                                JSONArray()
+                                                    .put(
+                                                        JSONObject()
+                                                            .put(
+                                                                "video_data",
+                                                                JSONObject()
+                                                                    .put("series_id", "7273762019407301693")
+                                                                    .put("series_name", "红灯记")
+                                                                    .put("episode_cnt", 31)
+                                                                    .put("sub_title", "抗战谍战"),
+                                                            )
+                                                    )
+                                                    .put(
+                                                        JSONObject()
+                                                            .put(
+                                                                "video_data",
+                                                                JSONObject()
+                                                                    .put("series_id", "7659189790864067608")
+                                                                    .put("series_name", "红灯记预告")
+                                                                    .put("episode_cnt", 0),
+                                                            )
+                                                    )
+                                                    .put(
+                                                        JSONObject()
+                                                            .put(
+                                                                "video_data",
+                                                                JSONObject()
+                                                                    .put("series_id", "7273414820219587645")
+                                                                    .put("series_name", "壮士出川")
+                                                                    .put("episode_cnt", 35),
+                                                            )
+                                                    ),
+                                            )
+                                    ),
+                            )
+                            .toString()
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody())
+                        .build()
+                }
+                .build()
+        val session = PlaybackDeviceSession { DeviceRegister.Registered("123456", "654321") }
+        val repo = ContentRepository(http = http, playbackSession = session)
+
+        val page =
+            repo.filteredDiscovery(
+                DiscoverySelection()
+                    .choose("genre", LongDramaCatalog.GENRE_ID)
+                    .choose("category_dim_theme", "war")
+            )
+        assertEquals(listOf("7273762019407301693", "7273414820219587645"), page.items.map { it.id })
+        assertTrue(page.groups.any { it.type == "genre" && it.options.any { o -> o.id == LongDramaCatalog.GENRE_ID } })
+        assertTrue(page.groups.any { it.type == "category_dim_theme" && it.options.any { o -> o.id == "war" } })
+        assertNotNull(page.next)
+        assertEquals("21" to "抗战剧", seenQueries.first())
+
+        val searched = repo.searchLongDrama("红灯记")
+        assertEquals(listOf("7273762019407301693"), searched.items.map { it.id })
+        assertEquals("21" to "红灯记", seenQueries.last())
     }
 }

@@ -9,6 +9,66 @@ data class DiscoveryFilter(val id: String, val label: String)
 
 data class DiscoveryGroup(val type: String, val label: String, val options: List<DiscoveryFilter>)
 
+/**
+ * 红果原生「影视」频道（tab_type = 21）长剧/电视剧片库定义。
+ * 复用分类找剧的 genre = "long_drama" 与 category_dim_theme 子题材筛选，
+ * 使 TV 端、手机端与电脑端统一获得原生风格的长剧分类与无限翻页。
+ */
+object LongDramaCatalog {
+    const val GENRE_ID = "long_drama"
+    const val GENRE_LABEL = "长剧"
+    const val SEARCH_TAB = 21
+    const val DEFAULT_QUERY = "电视剧"
+
+    data class Topic(val id: String, val label: String, val query: String)
+
+    val defaultBaseGenres =
+        listOf(
+            DiscoveryFilter("short_play", "真人剧"),
+            DiscoveryFilter("comic_series", "漫剧"),
+            DiscoveryFilter("ai_series", "AI剧"),
+        )
+
+    val topics =
+        listOf(
+            Topic("war", "抗战谍战", "抗战剧"),
+            Topic("costume", "古装历史", "古装电视剧"),
+            Topic("urban", "都市家庭", "都市剧"),
+            Topic("suspense", "悬疑刑侦", "悬疑剧"),
+            Topic("period", "年代情感", "年代剧"),
+            Topic("comedy", "喜剧生活", "喜剧"),
+            Topic("movie", "精选电影", "电影"),
+        )
+
+    fun isLongDrama(selection: DiscoverySelection): Boolean =
+        selection.values["genre"] == GENRE_ID
+
+    fun queryFor(selection: DiscoverySelection): String {
+        val topicId = selection.values["category_dim_theme"].orEmpty()
+        return topics.firstOrNull { it.id == topicId }?.query ?: DEFAULT_QUERY
+    }
+
+    fun withLongDramaGenre(groups: List<DiscoveryGroup>): List<DiscoveryGroup> =
+        groups.map { group ->
+            if (group.type != "genre" || group.options.any { it.id == GENRE_ID }) group
+            else group.copy(options = group.options + DiscoveryFilter(GENRE_ID, GENRE_LABEL))
+        }
+
+    fun buildGroups(baseGenres: List<DiscoveryFilter>): List<DiscoveryGroup> {
+        val genres =
+            (baseGenres.ifEmpty { defaultBaseGenres }.filterNot { it.id == GENRE_ID }) +
+                DiscoveryFilter(GENRE_ID, GENRE_LABEL)
+        return listOf(
+            DiscoveryGroup("genre", DiscoverySelection.labels.getValue("genre"), genres),
+            DiscoveryGroup(
+                "category_dim_theme",
+                DiscoverySelection.labels.getValue("category_dim_theme"),
+                topics.map { DiscoveryFilter(it.id, it.label) },
+            ),
+        )
+    }
+}
+
 data class DiscoverySelection(val values: Map<String, String> = emptyMap()) {
     init {
         require(

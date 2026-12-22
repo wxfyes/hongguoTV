@@ -229,7 +229,7 @@ fun MobileSearchScreen(vm: MobileViewModel) {
                 OutlinedTextField(
                     value = vm.searchQuery,
                     onValueChange = { vm.onSearchQueryChange(it) },
-                    placeholder = { Text("搜短剧 / 漫剧 / AI剧…", color = MobileColors.TextMuted, fontSize = 13.sp) },
+                    placeholder = { Text("搜短剧 / 漫剧 / 长剧…", color = MobileColors.TextMuted, fontSize = 13.sp) },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = MobileColors.TextSecondary) },
                     trailingIcon = {
@@ -262,13 +262,22 @@ fun MobileSearchScreen(vm: MobileViewModel) {
                 ContentType.entries.forEach { type ->
                     MobilePill(
                         text = type.label,
-                        selected = vm.searchType == type,
+                        selected = !vm.searchLongDrama && vm.searchType == type,
                         onClick = {
+                            vm.searchLongDrama = false
                             vm.searchType = type
                             if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
                         },
                     )
                 }
+                MobilePill(
+                    text = "长剧",
+                    selected = vm.searchLongDrama,
+                    onClick = {
+                        vm.searchLongDrama = true
+                        if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
+                    },
+                )
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { vm.executeSearch(reset = true) }) {
                     Text("搜索", color = MobileColors.Accent, fontWeight = FontWeight.Bold)

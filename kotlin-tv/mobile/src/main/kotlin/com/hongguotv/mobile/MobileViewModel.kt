@@ -168,6 +168,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     // --- 搜索 ---
     var searchQuery by mutableStateOf("")
     var searchType by mutableStateOf(ContentType.SHORT)
+    var searchLongDrama by mutableStateOf(false)
     var searchSuggestions by mutableStateOf<List<String>>(emptyList())
     var searchHistory by mutableStateOf(store.loadSearchHistory())
     var searchItems by mutableStateOf<List<Series>>(emptyList())
@@ -711,8 +712,15 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         searchLoading = true
         searchError = null
         val type = searchType
+        val isLong = searchLongDrama
         scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { repo.search(q, nextPage, type) } }
+            val res =
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (isLong) repo.searchLongDrama(q, nextPage)
+                        else repo.search(q, nextPage, type)
+                    }
+                }
             searchLoading = false
             res.onSuccess { page ->
                 searchPage = nextPage

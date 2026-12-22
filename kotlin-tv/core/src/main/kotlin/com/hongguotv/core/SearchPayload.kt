@@ -17,7 +17,24 @@ internal object SearchPayload {
     data class Page(val items: List<Series>, val hasMore: Boolean, val searchId: String,
                     val passback: String, val nextOffset: Int?)
 
-    fun parse(body: String, type: ContentType, keyword: String): Page {
+    fun parse(body: String, type: ContentType, keyword: String): Page =
+        parseTab(
+            body = body,
+            tabType = type.searchTab,
+            missingError = { SearchTabMissingException(type) },
+            keyword = keyword,
+            prioritizeTitle = true,
+            requireEpisodes = false,
+        )
+
+    fun parseTab(
+        body: String,
+        tabType: Int,
+        missingError: () -> SearchUnavailableException,
+        keyword: String,
+        prioritizeTitle: Boolean = true,
+        requireEpisodes: Boolean = false,
+    ): Page {
         if (body.isBlank()) throw SearchUnavailableException("搜索服务返回空内容，请稍后重试；这不一定是电视网络故障")
         val data = try { JSONObject(body.removePrefix("\uFEFF")) }
             catch (e: Exception) { throw SearchUnavailableException("搜索服务返回了无法识别的内容，请稍后重试", e) }
@@ -25,8 +42,8 @@ internal object SearchPayload {
         if (code != 0) throw SearchUnavailableException("搜索服务暂不可用（错误码 $code），请稍后重试")
         val tabs = data.optJSONArray("search_tabs") ?: data.optJSONObject("data")?.optJSONArray("search_tabs")
             ?: throw SearchUnavailableException("搜索数据格式已变化，需要更新内容接口")
-        val tab = tabs.objects().firstOrNull { it.optInt("tab_type") == type.searchTab }
-            ?: throw SearchTabMissingException(type)
+        val tab = tabs.objects().firstOrNull { it.optInt("tab_type") == tabType }
+            ?: throw missingError()
         val rows = tab.optJSONArray("data")
             ?: throw SearchUnavailableException("搜索列表格式已变化，需要更新内容接口")
         val items = mutableListOf<Series>()
@@ -53,9 +70,21 @@ internal object SearchPayload {
                         }.ifEmpty { row.str("cell_name") })
                     if (!id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) continue
                     val count = video.optInt("episode_cnt")
+                    if (requireEpisodes && count <= 0) continue
+                    val tags =
+                        video.str("sub_title").ifEmpty {
+                            runCatching {
+                                JSONArray(video.str("category_schema"))
+                                    .objects()
+                                    .map { it.str("name") }
+                                    .filter { it.isNotBlank() }
+                                    .take(5)
+                                    .joinToString(" · ")
+                            }.getOrDefault("")
+                        }
                     items += Series(id, title, normalizeCoverUrl(video.str("cover").ifEmpty { video.str("cover_url") }.ifEmpty { video.str("series_cover") }),
                         video.str("video_desc").ifEmpty { video.str("series_intro") },
-                        if (count > 0) "全 $count 集" else video.str("rec_text"), video.str("sub_title"))
+                        if (count > 0) "全 $count 集" else video.str("rec_text"), tags)
                 }
             }
         }
@@ -65,7 +94,9 @@ internal object SearchPayload {
             is String -> raw == "1" || raw.equals("true", ignoreCase = true)
             else -> false
         }
-        return Page(prioritize(items.distinctBy { it.id }, keyword), more,
+        val distinct = items.distinctBy { it.id }
+        val ordered = if (prioritizeTitle) prioritize(distinct, keyword) else distinct
+        return Page(ordered, more,
             tab.str("search_id"), tab.str("passback"), tab.str("next_offset").toIntOrNull()?.takeIf { it >= 0 })
     }
 

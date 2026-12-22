@@ -167,9 +167,28 @@ internal object MobilePlayback {
             ?: return initial.takeIf { it.isNotEmpty() }?.let(::StreamLadder)
                 ?: throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
         val candidates = initial.toMutableList()
-        for (codec in listOf("1", "3")) {
+        val parsed = endpoint.toHttpUrl()
+        val dashOnly = initial.isEmpty() && (
+            parsed.queryParameter("format_type").equals("dash", ignoreCase = true) ||
+                model.has("dynamic_video")
+        )
+        val fidsSigned = parsed.queryParameter("auth_query")
+            ?.let { raw -> runCatching { String(decode64(raw), Charsets.UTF_8) }.getOrDefault("") }
+            ?.split(",")
+            ?.any { it.trim() == "force_fids" } == true
+        // DASH-only models (e.g. Xigua TV dramas) pin format_type=dash and force_fids, which
+        // return an empty video_list on standard codec negotiation. Request standard muxed MP4
+        // (HEVC first, then H.264) only when no progressive rendition was supplied.
+        val codecs = if (dashOnly) listOf("1", "0") else listOf("1", "3")
+        for (codec in codecs) {
             RequestScope.ensureActive()
-            val url = endpoint.toHttpUrl().newBuilder().setQueryParameter("codec_type", codec).build()
+            val url = parsed.newBuilder().apply {
+                if (dashOnly) {
+                    setQueryParameter("format_type", "mp4")
+                    if (!fidsSigned) removeAllQueryParameters("force_fids")
+                }
+                setQueryParameter("codec_type", codec)
+            }.build()
             val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
             val rows = RequestScope.execute(transport.newCall(request)) { response ->
                 if (!response.isSuccessful) throw PlaybackSourceException(PlaybackSourceException.Reason.HTTP_REJECTED, response.code)

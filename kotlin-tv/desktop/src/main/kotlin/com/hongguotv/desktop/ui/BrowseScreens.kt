@@ -78,6 +78,11 @@ fun HomeScreen(vm: DesktopViewModel) {
                     selected = false,
                     onClick = { vm.openDiscoverAiGenre() },
                 )
+                SelectablePill(
+                    text = "长剧专区",
+                    selected = false,
+                    onClick = { vm.openDiscoverLongDramaGenre() },
+                )
             }
             Spacer(Modifier.weight(1f))
             SelectablePill(
@@ -323,13 +328,22 @@ fun SearchScreen(vm: DesktopViewModel) {
                     ContentType.entries.forEach { type ->
                         SelectablePill(
                             text = type.label,
-                            selected = vm.searchType == type,
+                            selected = !vm.searchLongDrama && vm.searchType == type,
                             onClick = {
+                                vm.searchLongDrama = false
                                 vm.searchType = type
                                 if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
                             },
                         )
                     }
+                    SelectablePill(
+                        text = "长剧",
+                        selected = vm.searchLongDrama,
+                        onClick = {
+                            vm.searchLongDrama = true
+                            if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
+                        },
+                    )
                 }
                 Button(
                     onClick = { vm.executeSearch(reset = true) },
@@ -402,7 +416,7 @@ fun SearchScreen(vm: DesktopViewModel) {
                     }
                 } else {
                     Text(
-                        "输入关键词即可搜索红果短剧 / 漫剧，支持自动联想词。",
+                        "输入关键词即可搜索红果短剧 / 漫剧 / 长剧，支持自动联想词。",
                         color = CinemaColors.TextMuted,
                         fontSize = 14.sp,
                     )
