@@ -16,10 +16,9 @@ PACKAGE = 'com.family.hongguotv'
 CERTIFICATE = 'ea9880a38d9c75eb88f074b2bddf82a9d63509798504930366485489be226b22'
 ROOT = Path(__file__).resolve().parents[1]
 NOTES = (
-    '- 融合上游 0.16.37 修复：官网搜索遇到 HTTP 403/444/HTML 拦截页自动切 App 签名搜索；详情页/随心看/跨季优先直连 App 目录。\n'
-    '- 修复 Android 6.0 电视找剧与推荐页海报全空白的问题（HEIC 封面自动归一化为标准 JPEG）。\n'
-    '- 修复海信 VIDAA 等老款 Android 6.0 电视竖屏或单档片源被静态能力探针误杀拒播的问题，自动放行兼容档位真机试播。\n'
-    '- 缩短更新直连超时，国内电视无外网时自动快速回退 ghfast.top / gh-proxy.org 镜像完成一键更新。'
+    '- 全新全幅红果 TV 桌面大图横幅图标（暖红渐变 + 立体红果播放徽标），电视桌面展示更清晰大气。\n'
+    '- 完整包含 0.16.37 全部修复（Android 6.0 找剧/推荐 HEIC 封面全出图、海信 VIDAA 竖屏/单档流防误杀兜底、上游抗 WAF 搜索/详情直连）。\n'
+    '- 支持国内免外网自动镜像（ghfast.top / gh-proxy.org）一键应用内在线更新。'
 )
 
 
