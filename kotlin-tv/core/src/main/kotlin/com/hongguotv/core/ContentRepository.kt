@@ -56,6 +56,24 @@ internal fun cleanUrl(s: String) =
         .replace("\\u0026", "&")
         .replace("&amp;", "&")
 
+private val heicSignCoverRegex =
+    Regex(
+        """^https://p([36])-reading-sign\.fqnovelpic\.com/(.+~tplv-[^?#]+)\.heic(\?.*)?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+/**
+ * Android 6/7（API 23~26）系统 BitmapFactory 不支持 HEIC，找剧/推荐等接口近期返回的
+ * p3/p6-reading-sign.fqnovelpic.com/...~tplv-...heic 封面会导致老电视全空白。
+ * 切换至对应分片的 p{3,6}-novel.byteimg.com 并改扩展名为 .jpeg（保留签名 query），
+ * CDN 直接下发标准 JPEG，全平台与 Android 6+ 电视均可正常解码显示。
+ */
+internal fun normalizeCoverUrl(s: String): String {
+    val cleaned = cleanUrl(s)
+    val match = heicSignCoverRegex.matchEntire(cleaned) ?: return cleaned
+    return "https://p${match.groupValues[1]}-novel.byteimg.com/${match.groupValues[2]}.jpeg${match.groupValues[3]}"
+}
+
 data class Series(
     val id: String,
     val title: String,
@@ -156,6 +174,8 @@ class StreamLadder(
     }
 }
 
+private class WebsitePageException : IOException("网页没有内容数据")
+
 class ContentHttpException(val statusCode: Int) : IOException("内容请求失败（HTTP $statusCode）")
 
 private class PlaybackModelRejectedException(val code: Int) : IOException("播放接口暂不可用（错误码 $code）")
@@ -231,6 +251,7 @@ constructor(
 
     private val searchCursors = linkedMapOf<Triple<ContentType, String, Int>, SearchCursor>()
     private val appSearchRoutes = linkedSetOf<Pair<ContentType?, String>>()
+    @Volatile private var webDetailBlockedUntil = 0L
     private var searchSigner: Pair<PlaybackDeviceSession.Profile, Signer>? = null
     // Search uses the registered anonymous identity, never cookies from an account client.
     private val searchHttp by lazy { http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build() }
@@ -432,7 +453,7 @@ constructor(
         return Series(
             o.str("series_id"),
             o.str("series_name").ifEmpty { o.str("series_title").ifEmpty { item.str("name") } },
-            cleanUrl(o.str("series_cover")),
+            normalizeCoverUrl(o.str("series_cover")),
             o.str("series_intro"),
             o.str("episode_right_text").ifEmpty { if (count > 0) "全 ${count} 集" else "" },
             (0 until minOf(tags.length(), 5)).joinToString(" · ") {
@@ -591,7 +612,7 @@ constructor(
             .take(8)
     }
 
-    /** Keep website pagination while available; HTTP 444 requires a registered App search session. */
+    /** Keep website pagination while available; blocked pages require a registered App search session. */
     fun searchAll(keyword: String, page: Int = 1, type: ContentType? = null): CatalogPage {
         require(keyword.isNotBlank() && keyword.length <= 80 && page in 1..100)
         return RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(45)) {
@@ -602,8 +623,8 @@ constructor(
             } else {
                 try {
                     websiteSearch(keyword, page, type)
-                } catch (error: ContentHttpException) {
-                    if (error.statusCode != 444) throw error
+                } catch (error: IOException) {
+                    if (!error.isBlockedPage()) throw error
                     RequestScope.ensureActive()
                     synchronized(appSearchRoutes) {
                         appSearchRoutes.add(route)
@@ -617,11 +638,23 @@ constructor(
         }
     }
 
+    private fun IOException.isBlockedPage() =
+        this is WebsitePageException ||
+            (this is ContentHttpException && (statusCode == 403 || statusCode == 444))
+
     private fun appSearchAll(keyword: String, page: Int, type: ContentType?): CatalogPage {
-        val results = (type?.let { listOf(it) } ?: ContentType.entries).map {
+        val results = (type?.let { listOf(it) } ?: ContentType.entries).mapNotNull {
             RequestScope.ensureActive()
-            appSearch(keyword, page, it)
+            try {
+                appSearch(keyword, page, it)
+            } catch (missing: SearchTabMissingException) {
+                if (type != null) throw missing
+                null
+            } catch (error: ContentHttpException) {
+                throw SearchUnavailableException("备用搜索请求失败（HTTP ${error.statusCode}）", error)
+            }
         }
+        if (results.isEmpty()) throw SearchUnavailableException("搜索服务未提供短剧或漫剧，请稍后重试")
         return CatalogPage(
             SearchPayload.prioritize(results.flatMap { it.items }.distinctBy { it.id }, keyword),
             results.any { it.hasMore },
@@ -633,6 +666,7 @@ constructor(
             "$site/api/search/result?query=${Signer.encode(keyword)}&page=$page",
             retryDelaysMillis = listOf(700L, 1500L),
         )
+        if (raw.trimStart().startsWith("<")) throw WebsitePageException()
         val section =
             try {
                 JSONObject(raw)
@@ -704,7 +738,12 @@ constructor(
         val request = signedRequest(signed.url, signed).apply {
             if (identity.cookie.isNotBlank()) header("Cookie", identity.cookie)
         }
-        val result = SearchPayload.parse(fetchOnce(request, searchHttp, refreshTicket = false), type, keyword)
+        val result = try {
+            SearchPayload.parse(fetchOnce(request, searchHttp, refreshTicket = false), type, keyword)
+        } catch (missing: SearchTabMissingException) {
+            rememberSearchCursor(type, keyword, page, SearchCursor("", "", null, clock(), false, identity))
+            throw missing
+        }
         rememberSearchCursor(type, keyword, page, SearchCursor(
             result.searchId, result.passback, result.nextOffset, clock(), result.hasMore, identity,
         ))
@@ -845,49 +884,40 @@ constructor(
      *    延迟更低且天然返回完整全集列表），仅在 App 目录不可用时才降级尝试官网网页；
      * 3. 仅持 ID 缺少元数据时，先读官网网页，遇 WAF 挑战页再自动降级直连 App 目录接口。
      */
+    private fun Series.listedCount() =
+        Regex("""全\s*(\d+)\s*集""").matchEntire(badge)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
     fun detail(series: Series): Detail {
+        val minimum = series.listedCount()
         warmDetails.take(series.id)?.let { cached ->
-            warmDetails.put(series.id, cached)
-            return cached
+            if (cached.series.title.isNotBlank()) return cached
+            return if (cached.episodes.size >= minimum) cached.copy(series = series)
+            else Detail(series, directoryEpisodes(series.id, minimum))
         }
-        val resolved =
-            if (series.title.isNotBlank()) {
-                try {
-                    Detail(series, directoryEpisodes(series.id, 0))
-                } catch (apiErr: IOException) {
-                    if (apiErr is EpisodeDirectoryUnavailableException) throw apiErr
-                    try {
-                        fetchDetail(series.id)
-                    } catch (webErr: IOException) {
-                        apiErr.addSuppressed(webErr)
-                        throw apiErr
-                    }
-                }
-            } else {
-                try {
-                    fetchDetail(series.id)
-                } catch (webErr: IOException) {
-                    if (webErr is EpisodeDirectoryUnavailableException) throw webErr
-                    val episodes =
-                        try {
-                            directoryEpisodes(series.id, 0)
-                        } catch (apiErr: IOException) {
-                            webErr.addSuppressed(apiErr)
-                            throw webErr
-                        }
-                    Detail(series, episodes)
-                }
+        return if (series.title.isNotBlank() && clock() < webDetailBlockedUntil) {
+            try {
+                Detail(series, directoryEpisodes(series.id, minimum))
+            } catch (apiErr: IOException) {
+                if (apiErr is EpisodeDirectoryUnavailableException) throw apiErr
+                fetchDetail(series.id, series)
             }
-        warmDetails.put(series.id, resolved)
-        return resolved
+        } else {
+            fetchDetail(series.id, series)
+        }
     }
 
-    private fun fetchDetail(id: String): Detail {
+    private fun fetchDetail(id: String, selected: Series = Series(id, "")): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        val o =
+        val o = try {
             router("$site/detail?series_id=$id")
                 .optJSONObject("detail_page")
                 ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+        } catch (error: IOException) {
+            if (!error.isBlockedPage()) throw error
+            RequestScope.ensureActive()
+            webDetailBlockedUntil = clock() + 10 * 60_000L
+            return Detail(selected, directoryEpisodes(id, selected.listedCount()))
+        }
         // Since 2026-11-27 the website can expose only three obfuscated preview IDs.
         // Keep its metadata, but obtain the complete ordered directory from the App API.
         val episodes = EpisodeDirectory.fromWeb(o)
@@ -1832,7 +1862,7 @@ constructor(
         @Volatile var deviceStore: PlayerDeviceStore? = null
         fun extractRouter(html: String): JSONObject {
             val marker = html.indexOf("_ROUTER_DATA")
-            if (marker < 0) throw IOException("页面没有内容数据")
+            if (marker < 0) throw WebsitePageException()
             val first = html.indexOf('{', marker)
             if (first < 0) throw IOException("页面数据格式错误")
             var depth = 0

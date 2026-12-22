@@ -2748,7 +2748,7 @@ class MainActivity : Activity() {
         val body = base(series.title)
         message(body, "正在加载剧集…")
         work(
-            { repository.detail(series.id) },
+            { repository.detail(series) },
             { result ->
                 detail = result
                 library.observeFavorite(
@@ -3348,19 +3348,39 @@ class MainActivity : Activity() {
                                 awaitPreparedEpisode(it, remaining).also { ready -> usedPending = ready != null }
                             }
                     prepared
-                        ?: openStream(
-                            repository.http,
-                            repository,
-                            requestedId,
-                            maxQuality,
-                            { !library.autoQualityDowngrade || playbackSafety.accepts(it) && CodecCapabilities.supports(it, failureScope) },
-                            recentPlaybackSources,
-                            metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
-                            allowQualityFallback = library.autoQualityDowngrade,
-                            preferFullHd = true,
-                        ) {
-                            qualityRecovery.accepts(requestedId, it) &&
-                                acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
+                        ?: try {
+                            openStream(
+                                repository.http,
+                                repository,
+                                requestedId,
+                                maxQuality,
+                                { !library.autoQualityDowngrade || playbackSafety.accepts(it) && CodecCapabilities.supports(it, failureScope) },
+                                recentPlaybackSources,
+                                metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
+                                allowQualityFallback = library.autoQualityDowngrade,
+                                preferFullHd = true,
+                            ) {
+                                qualityRecovery.accepts(requestedId, it) &&
+                                    acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
+                            }
+                        } catch (rejected: NoPlayableQualityException) {
+                            // 老款 Android 6 电视静态能力表常将竖屏/单档流全部过滤空；在自动降清模式下
+                            // 仅排除运行期真失败过的黑名单，放行最兼容档位交给播放器真机实测（含软解兜底）。
+                            if (!library.autoQualityDowngrade) throw rejected
+                            openStream(
+                                repository.http,
+                                repository,
+                                requestedId,
+                                maxOf(maxQuality, 1080),
+                                { !CodecCapabilities.hasLearnedFailure(it, failureScope) },
+                                recentPlaybackSources,
+                                metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
+                                allowQualityFallback = true,
+                                preferFullHd = false,
+                            ) { track ->
+                                qualityRecovery.accepts(requestedId, track) &&
+                                    !CodecCapabilities.hasLearnedFailure(track, failureScope)
+                            }
                         }
                         ?: throw java.io.IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
                 }
@@ -5464,7 +5484,7 @@ class MainActivity : Activity() {
             sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return false
         val token = seasonGeneration
         playbackText.text = "正在加载下一季…"
-        work({ repository.detail(next.series.id) }, { result ->
+        work({ repository.detail(next.series) }, { result ->
             if (token == seasonGeneration && foreground && !seasonSuppressed) {
                 detailCloudProgress = null
                 detail = result

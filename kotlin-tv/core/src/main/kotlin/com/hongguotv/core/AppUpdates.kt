@@ -106,7 +106,7 @@ class AppUpdateRepository internal constructor(
 ) : AppUpdateSource {
     constructor(sdk: Int = 21, route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC }) : this(
         OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.MINUTES)
             .followSslRedirects(false)

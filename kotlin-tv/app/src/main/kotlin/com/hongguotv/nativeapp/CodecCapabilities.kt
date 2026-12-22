@@ -60,10 +60,12 @@ object CodecCapabilities {
         val verdict =
             runCatching {
                     // Match the renderer's aligned/portrait-size check (including Media3's
-                    // device workarounds), rather than rejecting portrait video prematurely.
+                    // device workarounds), and accept swapped portrait dimensions when an older
+                    // Android 6 TV ROM only advertises landscape 1920x1088 bounds.
                     androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
                         .getDecoderInfos(type, false, false).any { info ->
-                            info.isVideoSizeAndRateSupportedV21(width, height, -1.0)
+                            info.isVideoSizeAndRateSupportedV21(width, height, -1.0) ||
+                                (height > width && info.isVideoSizeAndRateSupportedV21(height, width, -1.0))
                         }
                 }
                 .getOrDefault(true) // A broken ROM probe must not block playback.
@@ -75,6 +77,12 @@ object CodecCapabilities {
         supports(rendition.codec, rendition.width, rendition.height, scope)
 
     fun supports(track: VideoTracks.Track, scope: String? = null) = supports(track.fourcc, track.width, track.height, scope)
+
+    fun hasLearnedFailure(rendition: Rendition, scope: String? = null) =
+        lessons.fails(rendition.codec, rendition.width, rendition.height, scope)
+
+    fun hasLearnedFailure(track: VideoTracks.Track?, scope: String? = null) =
+        track != null && lessons.fails(track.fourcc, track.width, track.height, scope)
 
     /**
      * Records a runtime decode failure; true when the static probe had claimed support
