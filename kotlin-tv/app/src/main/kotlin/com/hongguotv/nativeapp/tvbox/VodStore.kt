@@ -29,6 +29,13 @@ data class VodFavoriteEntry(
     val savedAt: Long,
 )
 
+data class VodSkipConfig(
+    val introMs: Long = 0L,
+    val outroMs: Long = 0L,
+) {
+    val hasAny: Boolean get() = introMs > 0L || outroMs > 0L
+}
+
 /**
  * 独立于红果短剧的影视与直播配置、观看历史、收藏夹与搜索历史存储（SharedPreferences）。
  */
@@ -241,5 +248,47 @@ internal class VodStore(context: Context) {
 
     fun clearSearchHistory() {
         prefs.edit().remove("vod_search_history").apply()
+    }
+
+    // ==================== 按剧记住跳过片头 / 片尾 ====================
+
+    fun skipConfigFor(siteKey: String, vodId: String): VodSkipConfig {
+        if (siteKey.isBlank() || vodId.isBlank()) return VodSkipConfig()
+        val raw = prefs.getString("vod_skip_configs", "{}").orEmpty()
+        val root = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+        val o = root.optJSONObject("$siteKey::$vodId") ?: return VodSkipConfig()
+        return VodSkipConfig(
+            introMs = o.optLong("introMs", 0L).coerceIn(0L, 10 * 60 * 1000L),
+            outroMs = o.optLong("outroMs", 0L).coerceIn(0L, 10 * 60 * 1000L),
+        )
+    }
+
+    fun saveSkipConfig(siteKey: String, vodId: String, config: VodSkipConfig) {
+        if (siteKey.isBlank() || vodId.isBlank()) return
+        val raw = prefs.getString("vod_skip_configs", "{}").orEmpty()
+        val root = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+        val key = "$siteKey::$vodId"
+        if (!config.hasAny) {
+            root.remove(key)
+        } else {
+            root.put(
+                key,
+                JSONObject()
+                    .put("introMs", config.introMs.coerceIn(0L, 10 * 60 * 1000L))
+                    .put("outroMs", config.outroMs.coerceIn(0L, 10 * 60 * 1000L))
+                    .put("at", System.currentTimeMillis()),
+            )
+            // 最多保留最近 120 部剧的片头片尾配置，避免存储膨胀
+            if (root.length() > 120) {
+                val entries = mutableListOf<Pair<String, Long>>()
+                val it = root.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    entries += k to (root.optJSONObject(k)?.optLong("at", 0L) ?: 0L)
+                }
+                entries.sortedBy { it.second }.take(root.length() - 100).forEach { root.remove(it.first) }
+            }
+        }
+        prefs.edit().putString("vod_skip_configs", root.toString()).apply()
     }
 }

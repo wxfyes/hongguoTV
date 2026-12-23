@@ -15,16 +15,21 @@ import com.hongguotv.nativeapp.tvbox.TvBoxSiteClient
 import com.hongguotv.nativeapp.tvbox.VodEpisode
 import com.hongguotv.nativeapp.tvbox.VodRoute
 import com.hongguotv.nativeapp.tvbox.VodRouteHealthCache
+import com.hongguotv.nativeapp.tvbox.VodSkipConfig
+import com.hongguotv.nativeapp.tvbox.VodSkipPolicy
+import com.hongguotv.nativeapp.tvbox.VodStore
 import com.hongguotv.nativeapp.tvbox.VodSuggestApi
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.Base64
 
@@ -272,5 +277,91 @@ class TvBoxAndLiveTest {
         VodRouteHealthCache.markSuccess("rebo", "ff", latencyMs = 220L)
         VodRouteHealthCache.markSuccess("rebo", "bf", latencyMs = 580L)
         assertEquals(listOf(2, 1, 3, 0), VodRouteHealthCache.orderedRouteIndices("rebo", routes))
+    }
+
+    @Test
+    fun enforcesVodSkipIntroOutroPolicyAndPersistsPerSeries() {
+        val skip = VodSkipConfig(introMs = 90_000L, outroMs = 120_000L)
+        val epDuration = 45 * 60_000L
+
+        // 多集剧从头播放自动跳片头
+        assertEquals(
+            90_000L,
+            VodSkipPolicy.introSeekTargetMs(
+                skip = skip,
+                episodeCount = 24,
+                durationMs = epDuration,
+                currentPosMs = 500L,
+                pendingResumeMs = 0L,
+            ),
+        )
+        // 有历史续播进度时不被片头跳过覆盖
+        assertNull(
+            VodSkipPolicy.introSeekTargetMs(
+                skip = skip,
+                episodeCount = 24,
+                durationMs = epDuration,
+                currentPosMs = 0L,
+                pendingResumeMs = 15 * 60_000L,
+            ),
+        )
+        // 单集电影或总时长不足时不误跳
+        assertNull(
+            VodSkipPolicy.introSeekTargetMs(
+                skip = skip,
+                episodeCount = 1,
+                durationMs = epDuration,
+                currentPosMs = 0L,
+                pendingResumeMs = 0L,
+            ),
+        )
+        assertNull(
+            VodSkipPolicy.introSeekTargetMs(
+                skip = skip,
+                episodeCount = 12,
+                durationMs = 240_000L,
+                currentPosMs = 0L,
+                pendingResumeMs = 0L,
+            ),
+        )
+
+        // 进入片尾剩余窗口触发自动切下一集
+        assertTrue(
+            VodSkipPolicy.shouldSkipOutroToNext(
+                skip = skip,
+                episodeIndex = 2,
+                episodeCount = 24,
+                durationMs = epDuration,
+                currentPosMs = epDuration - 115_000L,
+            ),
+        )
+        // 还未进入片尾窗口不切集
+        assertFalse(
+            VodSkipPolicy.shouldSkipOutroToNext(
+                skip = skip,
+                episodeIndex = 2,
+                episodeCount = 24,
+                durationMs = epDuration,
+                currentPosMs = epDuration - 180_000L,
+            ),
+        )
+        // 大结局最后一集不误跳片尾
+        assertFalse(
+            VodSkipPolicy.shouldSkipOutroToNext(
+                skip = skip,
+                episodeIndex = 23,
+                episodeCount = 24,
+                durationMs = epDuration,
+                currentPosMs = epDuration - 60_000L,
+            ),
+        )
+
+        // 持久化读写与清除校验
+        val store = VodStore(RuntimeEnvironment.getApplication())
+        store.saveSkipConfig("rebo", "vod_1001", VodSkipConfig(introMs = 95_000L, outroMs = 110_000L))
+        assertEquals(VodSkipConfig(95_000L, 110_000L), store.skipConfigFor("rebo", "vod_1001"))
+        assertEquals(VodSkipConfig(0L, 0L), store.skipConfigFor("rebo", "vod_other"))
+        store.saveSkipConfig("rebo", "vod_1001", VodSkipConfig(0L, 0L))
+        assertFalse(store.skipConfigFor("rebo", "vod_1001").hasAny)
     }
 }

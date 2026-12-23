@@ -2,6 +2,7 @@
 package com.hongguotv.nativeapp.tvbox
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -87,6 +88,39 @@ internal object VodRouteHealthCache {
     fun clear() = cache.clear()
 }
 
+/** 纯逻辑判断：是否应对当前集执行跳过片头或跳过片尾（兼顾单测验证与防误跳保护）。 */
+internal object VodSkipPolicy {
+    private const val MIN_SKIP_MS = 3_000L
+    private const val MIN_BODY_MS = 60_000L
+
+    fun introSeekTargetMs(
+        skip: VodSkipConfig,
+        episodeCount: Int,
+        durationMs: Long,
+        currentPosMs: Long,
+        pendingResumeMs: Long,
+    ): Long? {
+        if (episodeCount <= 1 || skip.introMs < MIN_SKIP_MS) return null
+        if (pendingResumeMs > MIN_SKIP_MS) return null
+        if (durationMs <= skip.introMs + skip.outroMs + MIN_BODY_MS) return null
+        if (currentPosMs >= skip.introMs - 2_000L) return null
+        return skip.introMs
+    }
+
+    fun shouldSkipOutroToNext(
+        skip: VodSkipConfig,
+        episodeIndex: Int,
+        episodeCount: Int,
+        durationMs: Long,
+        currentPosMs: Long,
+    ): Boolean {
+        if (episodeCount <= 1 || episodeIndex + 1 >= episodeCount) return false
+        if (skip.outroMs < MIN_SKIP_MS) return false
+        if (durationMs <= skip.introMs + skip.outroMs + MIN_BODY_MS) return false
+        return currentPosMs > skip.introMs && (durationMs - currentPosMs) <= skip.outroMs
+    }
+}
+
 /**
  * 主流电视点播详情 + 全屏播放器 Activity：
  * - 详情态：左上 16:9 实时小窗自动预览播放（聚焦按 OK 无缝放大全屏不中断）+ 右侧详情/快捷操作 + 下方选线路与选集；
@@ -132,6 +166,9 @@ class VodPlayerActivity : Activity() {
     private var menuOpen = false
     private var playTicket = 0
     private var autoRouteFailoverCount = 0
+    private var skipConfig: VodSkipConfig = VodSkipConfig()
+    private var introAppliedForEpisode = false
+    private var outroTriggeredForEpisode = false
 
     // 唯一固定挂载的播放器容器（小窗 <-> 全屏仅调整坐标与宽高，永不 detach 破坏 Android 6.0 Surface）
     private lateinit var playerSurfaceHost: FrameLayout
@@ -151,6 +188,7 @@ class VodPlayerActivity : Activity() {
     private lateinit var episodeGrid: LinearLayout
     private lateinit var fullScreenBtn: TextView
     private lateinit var favoriteBtn: TextView
+    private lateinit var skipMenuBtn: TextView
 
     // 全屏浮层视图（透明覆盖在 playerSurfaceHost 之上，承载进度条、快进提示与操作栏）
     private lateinit var fullLayer: FrameLayout
@@ -179,6 +217,7 @@ class VodPlayerActivity : Activity() {
     private val progressTicker = object : Runnable {
         override fun run() {
             updateHudProgress()
+            checkAutoSkipOutro()
             main.postDelayed(this, 1000L)
         }
     }
@@ -199,6 +238,7 @@ class VodPlayerActivity : Activity() {
             finish()
             return
         }
+        skipConfig = TvBoxEngine.store.skipConfigFor(siteKey, vodId)
 
         buildUi()
         loadDetail()
@@ -413,6 +453,8 @@ class VodPlayerActivity : Activity() {
         menuBar.addView(pill("暂停/继续") { togglePlayPause() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
         menuBar.addView(pill("上一集") { stepEpisode(-1) }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
         menuBar.addView(pill("下一集") { stepEpisode(1) }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        skipMenuBtn = pill(skipMenuLabel()) { showSkipConfigDialog() }
+        menuBar.addView(skipMenuBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
         menuBar.addView(pill("切换线路") { switchNextRoute() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
         menuBar.addView(pill("软/硬解切换") { toggleDecoderMode() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
         menuBar.addView(pill("缩回小窗选集") { exitFullScreen() }, LinearLayout.LayoutParams(-2, -2))
@@ -807,6 +849,8 @@ class VodPlayerActivity : Activity() {
 
     private fun openExoPlayer(url: String, headers: Map<String, String>) {
         releasePlayer()
+        introAppliedForEpisode = false
+        outroTriggeredForEpisode = false
         val safeHeaders = TvBoxSiteClient.sanitizeHttpHeaders(headers)
         val ua = safeHeaders["User-Agent"] ?: safeHeaders["user-agent"] ?: Util.CHROME
         val okHttpFactory = OkHttpDataSource.Factory(TvBoxEngine.http)
@@ -831,9 +875,24 @@ class VodPlayerActivity : Activity() {
                             VodRouteHealthCache.markSuccess(siteKey, r.flag)
                         }
                         hideBothStatus()
+                        val epCount = detail?.routes?.getOrNull(selectedRouteIndex)?.episodes?.size ?: 0
                         if (pendingSeekMs > 3_000L && exo.duration > 10_000L && pendingSeekMs < exo.duration - 5_000L) {
                             exo.seekTo(pendingSeekMs)
                             pendingSeekMs = 0L
+                            introAppliedForEpisode = true
+                        } else if (!introAppliedForEpisode) {
+                            introAppliedForEpisode = true
+                            val introTarget = VodSkipPolicy.introSeekTargetMs(
+                                skip = skipConfig,
+                                episodeCount = epCount,
+                                durationMs = exo.duration,
+                                currentPosMs = exo.currentPosition,
+                                pendingResumeMs = pendingSeekMs,
+                            )
+                            if (introTarget != null) {
+                                exo.seekTo(introTarget)
+                                showSeekBubble("已自动跳过片头 ${formatTime(introTarget)}")
+                            }
                         }
                         if (fullScreenMode) showProgressBrief()
                     }
@@ -913,11 +972,118 @@ class VodPlayerActivity : Activity() {
         val current = exo.currentPosition.coerceAtLeast(0L)
         val target = if (dur != null) (current + deltaMs).coerceIn(0L, dur) else (current + deltaMs).coerceAtLeast(0L)
         exo.seekTo(target)
+        if (deltaMs < 0) outroTriggeredForEpisode = false
         val sec = deltaMs / 1000L
         val arrow = if (sec > 0) "快进 +${sec}秒 »" else "« 快退 ${sec}秒"
         showSeekBubble("$arrow  ${formatTime(target)}")
         updateHudProgress(overridePositionMs = target)
         showProgressBrief()
+    }
+
+    private fun checkAutoSkipOutro() {
+        val exo = player ?: return
+        if (!exo.isPlaying || outroTriggeredForEpisode) return
+        val route = detail?.routes?.getOrNull(selectedRouteIndex) ?: return
+        if (VodSkipPolicy.shouldSkipOutroToNext(
+                skip = skipConfig,
+                episodeIndex = playingEpisodeIndex,
+                episodeCount = route.episodes.size,
+                durationMs = exo.duration,
+                currentPosMs = exo.currentPosition,
+            )
+        ) {
+            outroTriggeredForEpisode = true
+            saveProgress()
+            showSeekBubble("已跳过片尾，自动播放下一集")
+            startEpisode(playingEpisodeIndex + 1, resume = false, enterFull = fullScreenMode)
+        }
+    }
+
+    private fun skipMenuLabel(): String = when {
+        skipConfig.introMs > 0 && skipConfig.outroMs > 0 ->
+            "跳头${formatTime(skipConfig.introMs)}·尾${formatTime(skipConfig.outroMs)}"
+        skipConfig.introMs > 0 -> "跳片头 ${formatTime(skipConfig.introMs)}"
+        skipConfig.outroMs > 0 -> "跳片尾 ${formatTime(skipConfig.outroMs)}"
+        else -> "片头/片尾"
+    }
+
+    private fun updateSkipConfig(newConfig: VodSkipConfig, toastMsg: String) {
+        skipConfig = newConfig
+        TvBoxEngine.store.saveSkipConfig(siteKey, vodId, newConfig)
+        if (::skipMenuBtn.isInitialized) skipMenuBtn.text = skipMenuLabel()
+        outroTriggeredForEpisode = false
+        showSeekBubble(toastMsg)
+    }
+
+    private fun showSkipConfigDialog() {
+        val exo = player
+        val curPos = exo?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val dur = exo?.duration?.coerceAtLeast(0L) ?: 0L
+        val remain = if (dur > curPos) dur - curPos else 0L
+
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (curPos in 3_000L..(10 * 60 * 1000L)) {
+            actions += "★ 设当前进度（${formatTime(curPos)}）为本剧片头" to {
+                updateSkipConfig(skipConfig.copy(introMs = curPos), "已记住片头 ${formatTime(curPos)}，后续集自动跳过")
+            }
+        }
+        if (remain in 3_000L..(10 * 60 * 1000L)) {
+            actions += "★ 设当前剩余（${formatTime(remain)}）为本剧片尾" to {
+                updateSkipConfig(skipConfig.copy(outroMs = remain), "已记住片尾 ${formatTime(remain)}，后续集自动切下集")
+            }
+        }
+        actions += "快捷设置：跳过片头 90 秒（01:30）" to {
+            updateSkipConfig(skipConfig.copy(introMs = 90_000L), "已设本剧跳过片头 01:30")
+        }
+        actions += "快捷设置：跳过片头 120 秒（02:00）" to {
+            updateSkipConfig(skipConfig.copy(introMs = 120_000L), "已设本剧跳过片头 02:00")
+        }
+        actions += "快捷设置：跳过片尾 90 秒（01:30）" to {
+            updateSkipConfig(skipConfig.copy(outroMs = 90_000L), "已设本剧跳过片尾 01:30")
+        }
+        actions += "快捷设置：跳过片尾 120 秒（02:00）" to {
+            updateSkipConfig(skipConfig.copy(outroMs = 120_000L), "已设本剧跳过片尾 02:00")
+        }
+        if (skipConfig.introMs > 0L) {
+            actions += "微调片头 +15 秒（当前 ${formatTime(skipConfig.introMs)}）" to {
+                val next = (skipConfig.introMs + 15_000L).coerceAtMost(10 * 60 * 1000L)
+                updateSkipConfig(skipConfig.copy(introMs = next), "本剧片头调整为 ${formatTime(next)}")
+            }
+            actions += "微调片头 -15 秒（当前 ${formatTime(skipConfig.introMs)}）" to {
+                val next = (skipConfig.introMs - 15_000L).coerceAtLeast(0L)
+                updateSkipConfig(skipConfig.copy(introMs = next), "本剧片头调整为 ${formatTime(next)}")
+            }
+        }
+        if (skipConfig.outroMs > 0L) {
+            actions += "微调片尾 +15 秒（当前 ${formatTime(skipConfig.outroMs)}）" to {
+                val next = (skipConfig.outroMs + 15_000L).coerceAtMost(10 * 60 * 1000L)
+                updateSkipConfig(skipConfig.copy(outroMs = next), "本剧片尾调整为 ${formatTime(next)}")
+            }
+            actions += "微调片尾 -15 秒（当前 ${formatTime(skipConfig.outroMs)}）" to {
+                val next = (skipConfig.outroMs - 15_000L).coerceAtLeast(0L)
+                updateSkipConfig(skipConfig.copy(outroMs = next), "本剧片尾调整为 ${formatTime(next)}")
+            }
+        }
+        if (skipConfig.hasAny) {
+            actions += "清除本剧片头 / 片尾跳过设置" to {
+                updateSkipConfig(VodSkipConfig(), "已清除本剧跳过片头/片尾")
+            }
+        }
+
+        val title = buildString {
+            append("本剧片头 / 片尾设置")
+            if (skipConfig.hasAny) {
+                append("（头 ${formatTime(skipConfig.introMs)} · 尾 ${formatTime(skipConfig.outroMs)}）")
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                actions[which].second.invoke()
+                closeMenuBar()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun stepEpisode(delta: Int) {
