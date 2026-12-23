@@ -490,7 +490,7 @@ class DesktopVodController(private val vm: DesktopViewModel) {
                     rawUrl
                 }
                 vm.claimPlayback(DesktopPlaybackOwner.VOD)
-                vm.player.play(playUrl, startPositionMs = pendingResumeMs, rate = vm.settings.playbackRate)
+                vm.player.play(playUrl, startPositionMs = pendingResumeMs, rate = vm.settings.playbackRate, headers = headers)
 
                 delay(10_000L)
                 if (ticket == playGen.get() && vm.playbackOwner == DesktopPlaybackOwner.VOD && !vm.player.isPlaying && vm.player.durationMs <= 0L) {

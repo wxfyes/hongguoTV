@@ -273,7 +273,7 @@ class DesktopLiveController(private val vm: DesktopViewModel) : Closeable {
         } else {
             stream.url
         }
-        vm.player.play(playUrl, startPositionMs = 0L, rate = 1.0f)
+        vm.player.play(playUrl, startPositionMs = 0L, rate = 1.0f, headers = stream.headers)
 
         timeoutJob?.cancel()
         timeoutJob = vm.scope.launch {

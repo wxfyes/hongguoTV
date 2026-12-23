@@ -41,7 +41,7 @@ class PythonSpiderRunnerTest {
                 def playerContent(self, flag, id, vipFlags):
                     return {
                         "parse": 0,
-                        "url": f"https://cdn.example.com/{id}.m3u8",
+                        "url": f"正片${'$'}https://cdn.example.com/{id}.m3u8",
                         "header": {"Referer": "https://ref.example.com"}
                     }
         """.trimIndent().toByteArray(Charsets.UTF_8)

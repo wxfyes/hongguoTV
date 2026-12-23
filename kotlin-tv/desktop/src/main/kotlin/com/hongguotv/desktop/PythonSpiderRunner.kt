@@ -310,14 +310,25 @@ class PythonSpiderRunner(
         if (rawValue == null || rawValue === JSONObject.NULL) return ""
         if (rawValue is JSONArray) {
             for (i in 0 until rawValue.length()) {
-                val u = rawValue.optString(i).trim()
+                val u = stripLabelPrefix(rawValue.optString(i))
                 if (u.startsWith("http://", true) || u.startsWith("https://", true)) return u
             }
             return ""
         }
-        val s = rawValue.toString().trim()
-        if (s.isEmpty() || s.equals("null", true)) return ""
-        return s
+        val text = rawValue.toString().trim()
+        if (text.isEmpty() || text.equals("null", true)) return ""
+        // 兼容形如 "正片$https://..." 或多条 "标清$https://...#超清$https://..."
+        for (part in text.split('#')) {
+            val cleaned = stripLabelPrefix(part)
+            if (cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true)) return cleaned
+        }
+        return stripLabelPrefix(text)
+    }
+
+    private fun stripLabelPrefix(raw: String): String {
+        val t = raw.trim()
+        val dollar = t.indexOf('$')
+        return if (dollar >= 0 && dollar + 1 < t.length) t.substring(dollar + 1).trim() else t
     }
 
     private fun parseHeaders(raw: Any?): Map<String, String> {

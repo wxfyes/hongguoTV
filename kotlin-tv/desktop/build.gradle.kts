@@ -10,7 +10,7 @@ plugins {
 val desktopVersion =
     providers.gradleProperty("desktopVersion").orNull
         ?: System.getenv("HONGGUOTV_DESKTOP_VERSION")
-        ?: "1.2.3"
+        ?: "1.2.4"
 
 kotlin {
     jvmToolchain(17)

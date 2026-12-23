@@ -303,6 +303,7 @@ class VlcPlayerController(
         startPositionMs: Long = 0L,
         rate: Float = playbackRate,
         seamless: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
     ) {
         if (mediaPlayer == null || disposed) return
         pendingSeekMs = startPositionMs.coerceAtLeast(0L)
@@ -313,8 +314,16 @@ class VlcPlayerController(
         durationMs = 0L
         isPlaying = false
         if (!seamless) isBuffering = true
+        val options = mutableListOf<String>()
+        headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.takeIf { it.isNotBlank() }?.let {
+            options += ":http-referrer=$it"
+        }
+        headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value?.takeIf { it.isNotBlank() }?.let {
+            options += ":http-user-agent=$it"
+        }
         runVlc { player ->
-            player.media().play(url)
+            if (options.isEmpty()) player.media().play(url)
+            else player.media().play(url, *options.toTypedArray())
         }
     }
 
