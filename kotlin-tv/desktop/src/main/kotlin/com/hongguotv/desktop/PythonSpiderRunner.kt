@@ -16,6 +16,7 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -43,15 +44,49 @@ class PythonSpiderRunner(
         .followSslRedirects(true)
         .build()
 
-    private val lock = Any()
+    private val slotsLock = Any()
+    private val runtimeReadyLock = Any()
+    @Volatile private var runtimePrepared = false
     private val ioExecutor = Executors.newCachedThreadPool { r ->
         Thread(r, "hongguo-py-bridge-io").apply { isDaemon = true }
     }
-    private var pythonCmd: List<String>? = null
-    private var process: Process? = null
-    private var writer: BufferedWriter? = null
-    private var reader: BufferedReader? = null
+    @Volatile private var pythonCmd: List<String>? = null
     @Volatile private var closed = false
+
+    private class SiteSlot {
+        val lock = Any()
+        var process: Process? = null
+        var writer: BufferedWriter? = null
+        var reader: BufferedReader? = null
+
+        fun resetLocked() {
+            runCatching { writer?.close() }
+            runCatching { reader?.close() }
+            runCatching { process?.destroyForcibly() }
+            writer = null
+            reader = null
+            process = null
+        }
+
+        fun close() {
+            synchronized(lock) { resetLocked() }
+        }
+    }
+
+    // 按站点隔离独立 Python 子进程（LRU 保留最近 5 个站），彻底避免一个慢站/死站阻塞其他站点切换！
+    private val siteSlots: MutableMap<String, SiteSlot> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<String, SiteSlot>(8, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SiteSlot>?): Boolean {
+                    if (size > 5) {
+                        val old = eldest?.value
+                        if (old != null) ioExecutor.execute { old.close() }
+                        return true
+                    }
+                    return false
+                }
+            },
+        )
 
     fun fetchHome(site: MacCmsSite): VodPage {
         val scriptPath = ensureScriptDownloaded(site)
@@ -146,8 +181,8 @@ class PythonSpiderRunner(
         cacheDir.mkdirs()
         val hash = md5Hex(site.api)
         val target = File(cacheDir, "$hash.py")
-        // 缓存 2 小时，避免每次点开重复下载 .py 脚本
-        if (target.isFile && target.length() > 64L && System.currentTimeMillis() - target.lastModified() < 2 * 3600_000L) {
+        // 缓存 24 小时，避免反代节点偶发抖动导致每次打开重新下脚本卡顿
+        if (target.isFile && target.length() > 64L && System.currentTimeMillis() - target.lastModified() < 24 * 3600_000L) {
             return target.absolutePath
         }
         val req = Request.Builder()
@@ -155,13 +190,26 @@ class PythonSpiderRunner(
             .header("User-Agent", VodUrlUtils.TVBOX_UA)
             .get()
             .build()
-        val code = http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("下载 Python 爬虫脚本失败（HTTP ${resp.code}）")
-            resp.body?.string().orEmpty()
+        val downloaded = runCatching {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("下载 Python 爬虫脚本失败（HTTP ${resp.code}）")
+                resp.body?.string().orEmpty()
+            }
         }
-        if (code.length < 32) throw IOException("Python 爬虫脚本内容为空")
+        val code = downloaded.getOrElse { err ->
+            if (target.isFile && target.length() > 64L) return target.absolutePath
+            throw err
+        }
+        if (code.length < 32) {
+            if (target.isFile && target.length() > 64L) return target.absolutePath
+            throw IOException("Python 爬虫脚本内容为空")
+        }
         target.writeText(code, Charsets.UTF_8)
         return target.absolutePath
+    }
+
+    private fun slotFor(siteKey: String): SiteSlot = synchronized(slotsLock) {
+        siteSlots.getOrPut(siteKey) { SiteSlot() }
     }
 
     private fun callBridge(
@@ -169,62 +217,75 @@ class PythonSpiderRunner(
         site: MacCmsSite,
         scriptPath: String,
         params: JSONObject = JSONObject(),
-    ): JSONObject = synchronized(lock) {
+    ): JSONObject {
         if (closed) throw IOException("Python 爬虫引擎已关闭")
-        ensureBridgeProcessLocked()
-        val req = JSONObject()
-            .put("action", action)
-            .put("siteKey", site.key)
-            .put("scriptPath", scriptPath)
-            .put("ext", site.ext)
-            .put("params", params)
-        val w = writer ?: throw IOException("Python 桥接进程未就绪")
-        val r = reader ?: throw IOException("Python 桥接进程未就绪")
-        try {
-            w.write(req.toString())
-            w.newLine()
-            w.flush()
-            val future = ioExecutor.submit(Callable { r.readLine() })
-            val respLine = try {
-                future.get(16, TimeUnit.SECONDS)
-            } catch (_: TimeoutException) {
-                future.cancel(true)
-                resetProcessLocked()
-                throw IOException("该 Python 站点响应超时（16秒），已自动重置引擎，请换其他站点")
-            } catch (e: Exception) {
-                resetProcessLocked()
-                throw IOException("读取 Python 爬虫返回失败：${e.cause?.message ?: e.message}")
-            } ?: run {
-                resetProcessLocked()
-                throw IOException("Python 桥接进程已退出，请重试")
+        val slot = slotFor(site.key)
+        return synchronized(slot.lock) {
+            if (closed) throw IOException("Python 爬虫引擎已关闭")
+            ensureSlotProcessLocked(slot)
+            val req = JSONObject()
+                .put("action", action)
+                .put("siteKey", site.key)
+                .put("scriptPath", scriptPath)
+                .put("ext", site.ext)
+                .put("params", params)
+            val w = slot.writer ?: throw IOException("Python 桥接进程未就绪")
+            val r = slot.reader ?: throw IOException("Python 桥接进程未就绪")
+            try {
+                w.write(req.toString())
+                w.newLine()
+                w.flush()
+                val future = ioExecutor.submit(Callable { r.readLine() })
+                val respLine = try {
+                    future.get(10, TimeUnit.SECONDS)
+                } catch (_: TimeoutException) {
+                    future.cancel(true)
+                    slot.resetLocked()
+                    throw IOException("站点「${site.name}」响应超时（10秒），该源可能需关闭代理或上游已失效，可换其他站点")
+                } catch (e: Exception) {
+                    slot.resetLocked()
+                    throw IOException("读取 Python 爬虫返回失败：${e.cause?.message ?: e.message}")
+                } ?: run {
+                    slot.resetLocked()
+                    throw IOException("站点「${site.name}」爬虫进程异常退出，请重试或换站")
+                }
+                val respObj = JSONObject(respLine)
+                if (!respObj.optBoolean("ok", false)) {
+                    throw IOException(respObj.optString("error").ifBlank { "Python 爬虫执行失败" })
+                }
+                val data = respObj.opt("data")
+                when (data) {
+                    is JSONObject -> data
+                    is String -> runCatching { JSONObject(data) }.getOrDefault(JSONObject())
+                    else -> JSONObject()
+                }
+            } catch (e: IOException) {
+                if (slot.process?.isAlive != true) slot.resetLocked()
+                throw e
             }
-            val respObj = JSONObject(respLine)
-            if (!respObj.optBoolean("ok", false)) {
-                throw IOException(respObj.optString("error").ifBlank { "Python 爬虫执行失败" })
-            }
-            val data = respObj.opt("data")
-            when (data) {
-                is JSONObject -> data
-                is String -> runCatching { JSONObject(data) }.getOrDefault(JSONObject())
-                else -> JSONObject()
-            }
-        } catch (e: IOException) {
-            if (process?.isAlive != true) resetProcessLocked()
-            throw e
         }
     }
 
-    private fun ensureBridgeProcessLocked() {
-        if (process?.isAlive == true && writer != null && reader != null) return
-        resetProcessLocked()
+    private fun ensureRuntimeFiles() {
+        if (runtimePrepared) return
+        synchronized(runtimeReadyLock) {
+            if (runtimePrepared) return
+            cacheDir.mkdirs()
+            val baseDir = File(cacheDir, "runtime/base").apply { mkdirs() }
+            File(baseDir, "__init__.py").writeText("", Charsets.UTF_8)
+            File(baseDir, "spider.py").writeText(BASE_SPIDER_PY, Charsets.UTF_8)
+            File(cacheDir, "runtime/bridge.py").writeText(BRIDGE_PY, Charsets.UTF_8)
+            runtimePrepared = true
+        }
+    }
+
+    private fun ensureSlotProcessLocked(slot: SiteSlot) {
+        if (slot.process?.isAlive == true && slot.writer != null && slot.reader != null) return
+        slot.resetLocked()
         val cmd = detectPythonCommand()
             ?: throw IOException("未检测到本机 Python 3，请先安装 Python 3 并加入系统 PATH 后即可运行 .py 影视源")
-        cacheDir.mkdirs()
-        val baseDir = File(cacheDir, "runtime/base").apply { mkdirs() }
-        File(baseDir, "__init__.py").writeText("", Charsets.UTF_8)
-        File(baseDir, "spider.py").writeText(BASE_SPIDER_PY, Charsets.UTF_8)
+        ensureRuntimeFiles()
         val bridgeFile = File(cacheDir, "runtime/bridge.py")
-        bridgeFile.writeText(BRIDGE_PY, Charsets.UTF_8)
 
         val pb = ProcessBuilder(cmd + listOf("-u", bridgeFile.absolutePath))
         pb.directory(File(cacheDir, "runtime"))
@@ -232,9 +293,9 @@ class PythonSpiderRunner(
         pb.environment()["PYTHONUTF8"] = "1"
         pb.redirectError(ProcessBuilder.Redirect.DISCARD)
         val p = pb.start()
-        process = p
-        writer = BufferedWriter(OutputStreamWriter(p.outputStream, Charsets.UTF_8))
-        reader = BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8))
+        slot.process = p
+        slot.writer = BufferedWriter(OutputStreamWriter(p.outputStream, Charsets.UTF_8))
+        slot.reader = BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8))
     }
 
     private fun detectPythonCommand(): List<String>? {
@@ -259,18 +320,14 @@ class PythonSpiderRunner(
         return null
     }
 
-    private fun resetProcessLocked() {
-        runCatching { writer?.close() }
-        runCatching { reader?.close() }
-        runCatching { process?.destroyForcibly() }
-        writer = null
-        reader = null
-        process = null
-    }
-
     override fun close() {
         closed = true
-        synchronized(lock) { resetProcessLocked() }
+        val snapshot = synchronized(slotsLock) {
+            val copy = siteSlots.values.toList()
+            siteSlots.clear()
+            copy
+        }
+        snapshot.forEach { it.close() }
         ioExecutor.shutdownNow()
     }
 
@@ -447,21 +504,22 @@ class PythonSpiderRunner(
                 urllib3.disable_warnings()
             except Exception:
                 pass
-            # 强制为所有爬虫的 requests 请求加上 8 秒超时上限与禁用无效证书报错，彻底防止坏站挂死整个桥接进程
+            # 强制为所有爬虫的 requests 请求加上 5 秒超时上限与禁用无效证书报错，彻底防止坏站挂死整个桥接进程
+            socket.setdefaulttimeout(5)
             try:
                 import requests as _rq_patch
                 _orig_session_request = _rq_patch.Session.request
-                def _bounded_request(self, method, url, *args, **kwargs):
+                def _bounded_request(self, *args, **kwargs):
                     t = kwargs.get("timeout")
                     if t is None:
-                        kwargs["timeout"] = 8
-                    elif isinstance(t, (int, float)) and t > 9:
-                        kwargs["timeout"] = 9
+                        kwargs["timeout"] = (4, 6)
+                    elif isinstance(t, (int, float)) and t > 6:
+                        kwargs["timeout"] = (4, 6)
                     elif isinstance(t, tuple) and len(t) == 2:
-                        kwargs["timeout"] = (min(t[0] or 8, 8), min(t[1] or 9, 9))
+                        kwargs["timeout"] = (min(t[0] or 4, 4), min(t[1] or 6, 6))
                     if "verify" not in kwargs:
                         kwargs["verify"] = False
-                    return _orig_session_request(self, method, url, *args, **kwargs)
+                    return _orig_session_request(self, *args, **kwargs)
                 _rq_patch.Session.request = _bounded_request
             except Exception:
                 pass

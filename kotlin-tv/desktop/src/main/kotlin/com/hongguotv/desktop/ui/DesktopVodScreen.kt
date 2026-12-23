@@ -113,6 +113,7 @@ enum class DesktopVodSubView(val label: String) {
 class DesktopVodController(private val vm: DesktopViewModel) {
     private val client = MacCmsClient(vm.repo.http)
     private val playGen = AtomicInteger(0)
+    private val listGen = AtomicInteger(0)
 
     var sites by mutableStateOf<List<MacCmsSite>>(emptyList())
     var activeSite by mutableStateOf<MacCmsSite?>(null)
@@ -251,6 +252,7 @@ class DesktopVodController(private val vm: DesktopViewModel) {
         categories = emptyList()
         items = emptyList()
         loadJob?.cancel()
+        val ticket = listGen.incrementAndGet()
         loading = true
         error = null
         loadJob = vm.scope.launch {
@@ -260,12 +262,16 @@ class DesktopVodController(private val vm: DesktopViewModel) {
                     else client.fetchHome(site)
                 }
             }
+            if (ticket != listGen.get()) return@launch
             loading = false
             res.onSuccess { p ->
                 categories = p.categories
                 items = p.items
                 page = p.page
                 hasMore = p.hasMore
+                if (p.items.isEmpty() && p.categories.isEmpty()) {
+                    error = "站点「${site.name}」返回空列表，可能上游已失效或需切换代理状态，可点顶部换其他站点"
+                }
             }.onFailure { err ->
                 error = err.message ?: "加载「${site.name}」失败，可点击顶部换其他影视站"
             }
@@ -281,6 +287,7 @@ class DesktopVodController(private val vm: DesktopViewModel) {
             return
         }
         loadJob?.cancel()
+        val ticket = listGen.incrementAndGet()
         loading = true
         error = null
         items = emptyList()
@@ -291,6 +298,7 @@ class DesktopVodController(private val vm: DesktopViewModel) {
                     else client.fetchCategory(site, tid, 1)
                 }
             }
+            if (ticket != listGen.get()) return@launch
             loading = false
             res.onSuccess { p ->
                 items = p.items
