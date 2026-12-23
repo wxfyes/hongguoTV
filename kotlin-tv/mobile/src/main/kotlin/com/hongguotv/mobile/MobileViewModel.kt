@@ -53,6 +53,11 @@ import com.hongguotv.core.StreamLadder
 import com.hongguotv.core.TimedComments
 import com.hongguotv.core.TrialHint
 import com.hongguotv.core.WebLogin
+import com.hongguotv.core.vod.VodItem
+import com.hongguotv.core.vod.VodSuggestApi
+import com.hongguotv.mobile.tvbox.MobileTvBoxRuntime
+import com.hongguotv.mobile.ui.MobileLiveController
+import com.hongguotv.mobile.ui.MobileVodController
 import java.io.Closeable
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -67,11 +72,17 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 enum class MobileTab(val label: String) {
-    HOME("推荐"),
-    DISCOVER("分类"),
-    RANK("排行"),
+    HOME("短剧"),
+    VOD("影视"),
+    LIVE("直播"),
     SEARCH("搜索"),
     ACCOUNT("我的"),
+}
+
+enum class MobileDramaSubTab(val label: String) {
+    FEED("推荐"),
+    DISCOVER("分类"),
+    RANK("排行"),
 }
 
 enum class MobileFeedChannel(val label: String, val key: String, val category: DramaCategory?) {
@@ -108,6 +119,8 @@ class MobileViewModel(private val appContext: Context) : Closeable {
     val timedComments = TimedComments(repo.http)
     val publicComments = PublicComments(repo.http)
     val updater = MobileUpdater(repo.http)
+    val vodController = MobileVodController(appContext, onToast = { showToast(it) })
+    val liveController = MobileLiveController(appContext, onToast = { showToast(it) })
 
     val exoPlayer: ExoPlayer =
         ExoPlayer.Builder(appContext).build().apply {
@@ -116,6 +129,11 @@ class MobileViewModel(private val appContext: Context) : Closeable {
 
     // --- 导航状态 ---
     var currentTab by mutableStateOf(MobileTab.HOME)
+    var dramaSubTab by mutableStateOf(MobileDramaSubTab.FEED)
+    var searchScopeVod by mutableStateOf(false)
+    var vodSearchItems by mutableStateOf<List<VodItem>>(emptyList())
+    var vodSearchLoading by mutableStateOf(false)
+    var vodSearchError by mutableStateOf<String?>(null)
     var activeDetail by mutableStateOf<Detail?>(null)
     var activeRelated by mutableStateOf<List<RelatedWork>>(emptyList())
     var detailLoading by mutableStateOf(false)
@@ -148,7 +166,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         get() = feedItems.getOrNull(feedIndex)
 
     val isFeedActive: Boolean
-        get() = !isPlayerVisible && activeDetail == null && currentTab == MobileTab.HOME
+        get() = !isPlayerVisible && activeDetail == null && currentTab == MobileTab.HOME && dramaSubTab == MobileDramaSubTab.FEED
 
     // --- 全 8 维分类筛选 ---
     var discoverSelection by mutableStateOf(DiscoverySelection())
@@ -296,7 +314,19 @@ class MobileViewModel(private val appContext: Context) : Closeable {
             cloudProfile = prof
             refreshCloudData()
         }
-        loadFeed(reset = true)
+        val initialTab = when (settings.startupTab) {
+            "VOD" -> MobileTab.VOD
+            "LIVE" -> MobileTab.LIVE
+            else -> MobileTab.HOME
+        }
+        currentTab = initialTab
+        if (initialTab == MobileTab.HOME) {
+            loadFeed(reset = true)
+        } else if (initialTab == MobileTab.VOD) {
+            vodController.ensureLoaded()
+        } else if (initialTab == MobileTab.LIVE) {
+            liveController.ensureLoaded()
+        }
         startTicker()
         refreshCacheSize()
         checkMobileUpdate(silent = true)
@@ -385,13 +415,29 @@ class MobileViewModel(private val appContext: Context) : Closeable {
 
     fun selectTab(tab: MobileTab) {
         val leavingHome = currentTab == MobileTab.HOME && tab != MobileTab.HOME
+        val leavingVod = currentTab == MobileTab.VOD && tab != MobileTab.VOD
+        val leavingLive = currentTab == MobileTab.LIVE && tab != MobileTab.LIVE
         currentTab = tab
         activeDetail = null
-        if (leavingHome && !isPlayerVisible) {
+        if (leavingHome && !isPlayerVisible) exoPlayer.pause()
+        if (leavingVod) vodController.pauseIfPlaying()
+        if (leavingLive) liveController.pauseIfPlaying()
+        when (tab) {
+            MobileTab.HOME -> selectDramaSubTab(dramaSubTab)
+            MobileTab.VOD -> vodController.ensureLoaded()
+            MobileTab.LIVE -> liveController.ensureLoaded()
+            MobileTab.ACCOUNT -> if (credentials != null && cloudHistory.isEmpty() && !cloudLoading) refreshCloudData()
+            MobileTab.SEARCH -> Unit
+        }
+    }
+
+    fun selectDramaSubTab(sub: MobileDramaSubTab) {
+        dramaSubTab = sub
+        if (sub != MobileDramaSubTab.FEED && !isPlayerVisible) {
             exoPlayer.pause()
         }
-        when (tab) {
-            MobileTab.HOME -> {
+        when (sub) {
+            MobileDramaSubTab.FEED -> {
                 if (feedItems.isEmpty() && !feedLoading) {
                     loadFeed(reset = true)
                 } else if (!isPlayerVisible) {
@@ -403,19 +449,25 @@ class MobileViewModel(private val appContext: Context) : Closeable {
                     }
                 }
             }
-            MobileTab.DISCOVER -> if (discoverItems.isEmpty() && !discoverLoading) loadDiscover(reset = true)
-            MobileTab.RANK -> if (rankSnapshots[rankBoard] == null && !rankLoading) loadRank(rankBoard)
-            MobileTab.ACCOUNT -> if (credentials != null && cloudHistory.isEmpty() && !cloudLoading) refreshCloudData()
-            MobileTab.SEARCH -> Unit
+            MobileDramaSubTab.DISCOVER -> if (discoverItems.isEmpty() && !discoverLoading) loadDiscover(reset = true)
+            MobileDramaSubTab.RANK -> if (rankSnapshots[rankBoard] == null && !rankLoading) loadRank(rankBoard)
         }
     }
 
     fun openDiscoverGenre(genreId: String) {
         if (currentTab == MobileTab.HOME && !isPlayerVisible) exoPlayer.pause()
-        currentTab = MobileTab.DISCOVER
+        currentTab = MobileTab.HOME
+        dramaSubTab = MobileDramaSubTab.DISCOVER
         activeDetail = null
         discoverSelection = DiscoverySelection().choose("genre", genreId)
         loadDiscover(reset = true)
+    }
+
+    fun openVodFromSearch(item: VodItem) {
+        if (!isPlayerVisible) exoPlayer.pause()
+        liveController.pauseIfPlaying()
+        currentTab = MobileTab.VOD
+        vodController.openVod(item)
     }
 
     // ==================== 首页沉浸推荐流 ====================
@@ -691,7 +743,11 @@ class MobileViewModel(private val appContext: Context) : Closeable {
                 delay(260)
                 val list =
                     withContext(Dispatchers.IO) {
-                        runCatching { repo.searchSuggestions(trimmed) }.getOrDefault(emptyList())
+                        if (searchScopeVod) {
+                            runCatching { VodSuggestApi.fetchSuggestions(repo.http, trimmed) }.getOrDefault(emptyList())
+                        } else {
+                            runCatching { repo.searchSuggestions(trimmed) }.getOrDefault(emptyList())
+                        }
                     }
                 if (searchQuery.trim() == trimmed) searchSuggestions = list
             }
@@ -699,7 +755,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
 
     fun executeSearch(keyword: String = searchQuery, reset: Boolean = true) {
         val q = keyword.trim().take(80)
-        if (q.isEmpty() || searchLoading) return
+        if (q.isEmpty()) return
         searchQuery = q
         searchSuggestions = emptyList()
         hasSearched = true
@@ -708,6 +764,26 @@ class MobileViewModel(private val appContext: Context) : Closeable {
             searchHistory = updated
             store.saveSearchHistory(updated)
         }
+        if (searchScopeVod) {
+            if (vodSearchLoading) return
+            vodSearchLoading = true
+            vodSearchError = null
+            vodSearchItems = emptyList()
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        MobileTvBoxRuntime.ensureInit(appContext)
+                        val cfg = MobileTvBoxRuntime.loadConfig(false)
+                        MobileTvBoxRuntime.aggregateSearch(cfg, q, maxSites = 6)
+                    }
+                }
+                vodSearchLoading = false
+                res.onSuccess { vodSearchItems = it }
+                    .onFailure { vodSearchError = it.message ?: "影视聚合搜索失败" }
+            }
+            return
+        }
+        if (searchLoading) return
         val nextPage = if (reset) 1 else searchPage + 1
         searchLoading = true
         searchError = null
@@ -1677,5 +1753,7 @@ class MobileViewModel(private val appContext: Context) : Closeable {
         exoPlayer.removeListener(playerListener)
         exoPlayer.release()
         currentRemoteVideo?.close()
+        vodController.close()
+        liveController.close()
     }
 }

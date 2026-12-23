@@ -5,9 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,10 +18,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -226,10 +232,31 @@ fun MobileSearchScreen(vm: MobileViewModel) {
                     .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobilePill("搜短剧", selected = !vm.searchScopeVod) {
+                    vm.searchScopeVod = false
+                    if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
+                }
+                MobilePill("搜影视", selected = vm.searchScopeVod) {
+                    vm.searchScopeVod = true
+                    if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { vm.executeSearch(reset = true) }) {
+                    Text("搜索", color = MobileColors.Accent, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = vm.searchQuery,
                     onValueChange = { vm.onSearchQueryChange(it) },
-                    placeholder = { Text("搜短剧 / 漫剧 / 长剧…", color = MobileColors.TextMuted, fontSize = 13.sp) },
+                    placeholder = {
+                        Text(
+                            if (vm.searchScopeVod) "搜电影 / 电视剧 / 动漫（支持首字母如 DPCQ）…" else "搜短剧 / 漫剧 / 长剧…",
+                            color = MobileColors.TextMuted,
+                            fontSize = 13.sp,
+                        )
+                    },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = MobileColors.TextSecondary) },
                     trailingIcon = {
@@ -257,30 +284,28 @@ fun MobileSearchScreen(vm: MobileViewModel) {
                     modifier = Modifier.weight(1f),
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ContentType.entries.forEach { type ->
+            if (!vm.searchScopeVod) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ContentType.entries.forEach { type ->
+                        MobilePill(
+                            text = type.label,
+                            selected = !vm.searchLongDrama && vm.searchType == type,
+                            onClick = {
+                                vm.searchLongDrama = false
+                                vm.searchType = type
+                                if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
+                            },
+                        )
+                    }
                     MobilePill(
-                        text = type.label,
-                        selected = !vm.searchLongDrama && vm.searchType == type,
+                        text = "长剧",
+                        selected = vm.searchLongDrama,
                         onClick = {
-                            vm.searchLongDrama = false
-                            vm.searchType = type
+                            vm.searchLongDrama = true
                             if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
                         },
                     )
-                }
-                MobilePill(
-                    text = "长剧",
-                    selected = vm.searchLongDrama,
-                    onClick = {
-                        vm.searchLongDrama = true
-                        if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
-                    },
-                )
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { vm.executeSearch(reset = true) }) {
-                    Text("搜索", color = MobileColors.Accent, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -328,8 +353,78 @@ fun MobileSearchScreen(vm: MobileViewModel) {
                             MobilePill(kw, selected = false) { vm.executeSearch(kw, reset = true) }
                         }
                     }
-                } else {
+                } else if (vm.searchScopeVod) {
+            if (vm.vodSearchLoading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = MobileColors.Accent)
+                        Spacer(Modifier.height(8.dp))
+                        Text("正在聚合搜索全网影视站…", color = MobileColors.TextSecondary, fontSize = 12.sp)
+                    }
+                }
+            } else if (vm.vodSearchError != null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(vm.vodSearchError ?: "搜索失败", color = MobileColors.TextSecondary, fontSize = 13.sp)
+                }
+            } else if (vm.vodSearchItems.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("未找到「${vm.searchQuery}」相关影视", color = MobileColors.TextMuted, fontSize = 13.sp)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(vm.vodSearchItems, key = { "${it.siteKey}_${it.id}" }) { item ->
+                        VodPosterCard(
+                            title = item.title,
+                            cover = item.cover,
+                            badge = item.remarks,
+                            subtitle = item.siteName,
+                            onClick = { vm.openVodFromSearch(item) },
+                        )
+                    }
+                }
+            }
+        } else {
                     Text("输入剧名或关键词开始搜索。", color = MobileColors.TextMuted, fontSize = 13.sp)
+                }
+            }
+        } else if (vm.searchScopeVod) {
+            if (vm.vodSearchLoading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = MobileColors.Accent)
+                        Spacer(Modifier.height(8.dp))
+                        Text("正在聚合搜索全网影视站…", color = MobileColors.TextSecondary, fontSize = 12.sp)
+                    }
+                }
+            } else if (vm.vodSearchError != null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(vm.vodSearchError ?: "搜索失败", color = MobileColors.TextSecondary, fontSize = 13.sp)
+                }
+            } else if (vm.vodSearchItems.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("未找到「${vm.searchQuery}」相关影视", color = MobileColors.TextMuted, fontSize = 13.sp)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(vm.vodSearchItems, key = { "${it.siteKey}_${it.id}" }) { item ->
+                        VodPosterCard(
+                            title = item.title,
+                            cover = item.cover,
+                            badge = item.remarks,
+                            subtitle = item.siteName,
+                            onClick = { vm.openVodFromSearch(item) },
+                        )
+                    }
                 }
             }
         } else {

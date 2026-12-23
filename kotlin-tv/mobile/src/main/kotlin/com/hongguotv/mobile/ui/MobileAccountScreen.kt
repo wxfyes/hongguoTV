@@ -276,6 +276,18 @@ private fun MobileSettingsPanel(vm: MobileViewModel) {
             SettingToggle("播完自动连播下一集", s.autoNextEpisode) { vm.updateSettings(s.copy(autoNextEpisode = it)) }
             SettingToggle("播完自动连播下一季 / 相似剧", s.autoNextSeries) { vm.updateSettings(s.copy(autoNextSeries = it)) }
             SettingToggle("竖屏短剧默认铺满屏幕", s.fillPortraitScreen) { vm.updateSettings(s.copy(fillPortraitScreen = it)) }
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("启动默认页", color = MobileColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("HOME" to "短剧", "VOD" to "影视", "LIVE" to "直播").forEach { (key, label) ->
+                        MobilePill(label, selected = s.startupTab == key) {
+                            vm.updateSettings(s.copy(startupTab = key))
+                            vm.showToast("下次启动默认进入：$label")
+                        }
+                    }
+                }
+            }
         }
 
         Column(

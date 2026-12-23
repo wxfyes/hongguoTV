@@ -27,6 +27,7 @@ data class MobileSettings(
     val autoNextSeries: Boolean = true,
     val fillPortraitScreen: Boolean = true,
     val playbackRoute: String = "AUTO",
+    val startupTab: String = "HOME",
 )
 
 class MobileStore(context: Context) {
@@ -149,6 +150,7 @@ class MobileStore(context: Context) {
                 autoNextSeries = o.optBoolean("autoNextSeries", true),
                 fillPortraitScreen = o.optBoolean("fillPortraitScreen", true),
                 playbackRoute = o.optString("playbackRoute", "AUTO").ifBlank { "AUTO" },
+                startupTab = o.optString("startupTab", "HOME").ifBlank { "HOME" },
             )
         }.getOrDefault(MobileSettings())
     }
@@ -163,6 +165,7 @@ class MobileStore(context: Context) {
                 .put("autoNextSeries", s.autoNextSeries)
                 .put("fillPortraitScreen", s.fillPortraitScreen)
                 .put("playbackRoute", s.playbackRoute)
+                .put("startupTab", s.startupTab)
         prefs.edit().putString("settings", o.toString()).apply()
     }
 

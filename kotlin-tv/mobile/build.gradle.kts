@@ -24,8 +24,8 @@ android {
         applicationId = "com.family.hongguomobile"
         minSdk = 23
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
+        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toIntOrNull() ?: 10200
+        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.2.0"
         buildConfigField("String", "REPOSITORY", "\"wxfyes/hongguoTV\"")
     }
 
@@ -41,6 +41,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    sourceSets {
+        getByName("main") {
+            java.srcDir("../app/src/main/java")
+        }
     }
 
     signingConfigs {
@@ -96,7 +102,12 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-dash:1.8.0")
+    implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("org.jsoup:jsoup:1.18.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
 
     testImplementation("junit:junit:4.13.2")
