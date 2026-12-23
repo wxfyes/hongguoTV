@@ -45,7 +45,7 @@ internal class TvBoxJarLoader(
         if (jarSpec.isBlank()) throw IOException("当前站点缺少 spider.jar 地址")
         val cacheKey = "${Util.md5(jarSpec)}_${site.key}"
         spiders[cacheKey]?.let { return it }
-        val lock = locks.computeIfAbsent(cacheKey) { Any() }
+        val lock = lockFor(cacheKey)
         synchronized(lock) {
             spiders[cacheKey]?.let { return it }
             val jarKey = Util.md5(jarSpec)
@@ -97,7 +97,7 @@ internal class TvBoxJarLoader(
 
     private fun ensureLoader(jarKey: String, jarSpec: String): DexClassLoader {
         loaders[jarKey]?.let { return it }
-        val lock = locks.computeIfAbsent("jar_$jarKey") { Any() }
+        val lock = lockFor("jar_$jarKey")
         synchronized(lock) {
             loaders[jarKey]?.let { return it }
             val parts = jarSpec.split(";md5;", limit = 2)
@@ -211,6 +211,12 @@ internal class TvBoxJarLoader(
         http.newCall(req).execute().use { resp ->
             return if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
         }
+    }
+
+    private fun lockFor(key: String): Any {
+        locks[key]?.let { return it }
+        val fresh = Any()
+        return locks.putIfAbsent(key, fresh) ?: fresh
     }
 
     private fun rootCause(t: Throwable): String {

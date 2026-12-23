@@ -76,8 +76,8 @@ internal class TvBoxLocalProxy(
                 }
             }
             // 将 Range / User-Agent 等请求头透传给 Spider（部分切片代理需要）
-            reqHeaders["range"]?.let { params.putIfAbsent("range", it) }
-            reqHeaders["user-agent"]?.let { params.putIfAbsent("user-agent", it) }
+            reqHeaders["range"]?.let { if (!params.containsKey("range")) params["range"] = it }
+            reqHeaders["user-agent"]?.let { if (!params.containsKey("user-agent")) params["user-agent"] = it }
 
             val result = runCatching { dispatch(params) }.getOrNull()
             val out = socket.getOutputStream()
