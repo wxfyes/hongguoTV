@@ -1056,7 +1056,7 @@ private fun MobileVodHall(controller: MobileVodController) {
         AlertDialog(
             onDismissRequest = { showConfigDialog = false },
             containerColor = MobileColors.Surface,
-            title = { Text("多影视源管理（JAR 仓 / 苹果 CMS）", color = MobileColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("多影视源管理（JAR 仓 / Python .py / 苹果 CMS）", color = MobileColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(

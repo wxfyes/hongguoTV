@@ -4,6 +4,8 @@ package com.hongguotv.mobile.tvbox
 import android.app.Activity
 import android.content.Context
 import android.util.Base64
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
 import com.github.catvod.Proxy
 import com.github.catvod.Runtime
 import com.github.catvod.crawler.Spider
@@ -62,12 +64,15 @@ data class MobileTvBoxSite(
     val ext: String = "",
     val jar: String = "",
 ) {
+    val isPythonSpider: Boolean
+        get() = api.substringBefore('?').endsWith(".py", ignoreCase = true)
+
     val isDirectPriority: Boolean
         get() {
             val n = name.lowercase()
             val a = api.lowercase()
             if (type == 0 || type == 1) return true
-            val skip = listOf("云盘", "配置", "网盘", "四盘", "磁力", "音乐", "听书", "短剧", "短视", "一直播", "豆瓣", "片单", "push", "mydrive", "wogg", "seedhub", "sixv")
+            val skip = listOf("云盘", "配置", "网盘", "四盘", "磁力", "音乐", "听书", "短剧", "短视", "一直播", "豆瓣", "片单", "push", "mydrive", "wogg", "seedhub", "sixv", "🔞", "成人", "吃瓜")
             return skip.none { it in n || it in a }
         }
 }
@@ -438,6 +443,16 @@ object MobileTvBoxConfigLoader {
                 parses = emptyList(),
             )
         }
+        if (normalized.substringBefore('?').endsWith(".py", ignoreCase = true)) {
+            val label = rawUrl.substringAfterLast('/').substringBefore('?').removeSuffix(".py").ifBlank { "Python 影视站" }
+            return MobileTvBoxConfig(
+                sourceUrl = rawUrl,
+                spider = "",
+                sites = listOf(MobileTvBoxSite("py_custom", label, 3, normalized)),
+                lives = emptyList(),
+                parses = emptyList(),
+            )
+        }
         val req = Request.Builder().url(normalized).header("User-Agent", VodUrlUtils.TVBOX_UA).header("Accept", "*/*").get().build()
         val bytes = http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("拉取影视源失败（HTTP ${resp.code}）")
@@ -520,11 +535,12 @@ object MobileTvBoxConfigLoader {
                 is String -> resolveExtIfRelative(baseUrl, extRaw.trim())
                 else -> ""
             }
+            val isPyApi = api.substringBefore('?').endsWith(".py", ignoreCase = true) || api.startsWith("./") || api.startsWith("/")
             sites += MobileTvBoxSite(
                 key = key,
                 name = name,
                 type = type,
-                api = if (type in setOf(0, 1)) resolveRelative(baseUrl, api) else api,
+                api = if (type in setOf(0, 1) || isPyApi) resolveRelative(baseUrl, api) else api,
                 searchable = o.optInt("searchable", 1) != 0,
                 quickSearch = o.optInt("quickSearch", 1) != 0,
                 ext = ext,
@@ -569,14 +585,74 @@ object MobileTvBoxConfigLoader {
         if (ext.startsWith("./") || ext.startsWith("/")) resolveRelative(baseUrl, ext) else ext
 }
 
+/**
+ * 手机端嵌入式 Chaquopy Python 3.11 爬虫执行器（原生进程内执行 .py 站点，无需电脑或外置依赖）。
+ */
+class MobilePythonSpiderClient(
+    private val context: Context,
+    private val http: OkHttpClient,
+) {
+    private val pyDir = File(context.applicationContext.filesDir, "py_spiders")
+    private val initLock = Any()
+
+    private fun ensurePython(): Python {
+        if (!Python.isStarted()) {
+            synchronized(initLock) {
+                if (!Python.isStarted()) {
+                    Python.start(AndroidPlatform(context.applicationContext))
+                }
+            }
+        }
+        return Python.getInstance()
+    }
+
+    private fun ensureScriptFile(site: MobileTvBoxSite): String {
+        pyDir.mkdirs()
+        val key = Util.md5(site.api)
+        val file = File(pyDir, "$key.py")
+        if (file.isFile && file.length() > 64L && System.currentTimeMillis() - file.lastModified() < 2 * 3600_000L) {
+            return file.absolutePath
+        }
+        val req = Request.Builder().url(VodUrlUtils.toAsciiUrl(site.api)).header("User-Agent", VodUrlUtils.TVBOX_UA).get().build()
+        val code = http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("下载 Python 爬虫脚本失败（HTTP ${resp.code}）")
+            resp.body?.string().orEmpty()
+        }
+        if (code.length < 32) throw IOException("Python 爬虫脚本为空")
+        file.writeText(code, Charsets.UTF_8)
+        return file.absolutePath
+    }
+
+    fun call(action: String, site: MobileTvBoxSite, params: JSONObject = JSONObject()): JSONObject {
+        val scriptPath = ensureScriptFile(site)
+        val py = ensurePython()
+        val bridge = py.getModule("tvbox_py_bridge")
+        val raw = bridge.callAttr("dispatch", action, site.key, scriptPath, site.ext, params.toString()).toString()
+        val resp = JSONObject(raw)
+        if (!resp.optBoolean("ok", false)) {
+            throw IOException(resp.optString("error").ifBlank { "Python 爬虫执行失败" })
+        }
+        val data = resp.opt("data")
+        return when (data) {
+            is JSONObject -> data
+            is String -> runCatching { JSONObject(data) }.getOrDefault(JSONObject())
+            else -> JSONObject()
+        }
+    }
+}
+
 class MobileTvBoxSiteClient(
     private val http: OkHttpClient,
     private val jarLoader: MobileTvBoxJarLoader,
+    private val pyClient: MobilePythonSpiderClient? = null,
 ) {
     fun home(site: MobileTvBoxSite, defaultJar: String): VodPage {
         if (site.type in setOf(0, 1)) return fetchMacCmsHome(site)
-        if (site.api.substringBefore('?').endsWith(".py", ignoreCase = true)) {
-            throw IOException("该站点为 Python(.py) 脚本，手机端支持 JAR 与 MacCMS 源（.py 源请在电脑桌面版使用）")
+        if (site.isPythonSpider) {
+            val root = (pyClient ?: throw IOException("Python 引擎未初始化")).call("home", site)
+            val cats = parseCategories(root.optJSONArray("class"))
+            val items = parseItems(root.optJSONArray("list"), site)
+            return VodPage(cats, items, 1, maxOf(root.optInt("pagecount", if (items.isNotEmpty()) 2 else 1), 1))
         }
         val spider = jarLoader.getSpider(site, defaultJar)
         val root = safeJson(runCatching { spider.homeContent(false) }.getOrDefault("{}"))
@@ -592,6 +668,11 @@ class MobileTvBoxSiteClient(
 
     fun category(site: MobileTvBoxSite, defaultJar: String, tid: String, page: Int): VodPage {
         if (site.type in setOf(0, 1)) return fetchMacCmsCategory(site, tid, page)
+        if (site.isPythonSpider) {
+            val root = (pyClient ?: throw IOException("Python 引擎未初始化")).call("category", site, JSONObject().put("tid", tid).put("pg", page.toString()))
+            val items = parseItems(root.optJSONArray("list"), site)
+            return VodPage(emptyList(), items, page, maxOf(root.optInt("pagecount", if (items.isNotEmpty()) page + 1 else page), page))
+        }
         val spider = jarLoader.getSpider(site, defaultJar)
         val root = safeJson(spider.categoryContent(tid, page.toString(), false, HashMap()))
         val items = parseItems(root.optJSONArray("list"), site)
@@ -601,6 +682,10 @@ class MobileTvBoxSiteClient(
 
     fun search(site: MobileTvBoxSite, defaultJar: String, keyword: String, page: Int = 1): List<VodItem> {
         if (site.type in setOf(0, 1)) return fetchMacCmsSearch(site, keyword, page)
+        if (site.isPythonSpider) {
+            val root = (pyClient ?: throw IOException("Python 引擎未初始化")).call("search", site, JSONObject().put("key", keyword).put("pg", page.toString()))
+            return parseItems(root.optJSONArray("list"), site)
+        }
         val spider = jarLoader.getSpider(site, defaultJar)
         val raw = if (page <= 1) spider.searchContent(keyword, false) else spider.searchContent(keyword, false, page.toString())
         return parseItems(safeJson(raw).optJSONArray("list"), site)
@@ -608,6 +693,13 @@ class MobileTvBoxSiteClient(
 
     fun detail(site: MobileTvBoxSite, defaultJar: String, vodId: String): VodDetail {
         if (site.type in setOf(0, 1)) return fetchMacCmsDetail(site, vodId)
+        if (site.isPythonSpider) {
+            val root = (pyClient ?: throw IOException("Python 引擎未初始化")).call("detail", site, JSONObject().put("id", vodId))
+            val obj = root.optJSONArray("list")?.optJSONObject(0)
+                ?: root.takeIf { it.has("vod_play_url") || it.has("vod_name") }
+                ?: throw IOException("未获取到影片详情")
+            return parseDetailObject(obj, vodId)
+        }
         val spider = jarLoader.getSpider(site, defaultJar)
         val root = safeJson(spider.detailContent(listOf(vodId)))
         val obj = root.optJSONArray("list")?.optJSONObject(0)
@@ -621,8 +713,12 @@ class MobileTvBoxSiteClient(
             val clean = id.trim()
             return VodPlayResult(url = clean, needsSniff = !Util.isVideoFormat(clean))
         }
-        val spider = jarLoader.getSpider(site, defaultJar)
-        val root = safeJson(spider.playerContent(flag, id, emptyList()))
+        val root = if (site.isPythonSpider) {
+            (pyClient ?: throw IOException("Python 引擎未初始化")).call("play", site, JSONObject().put("flag", flag).put("id", id))
+        } else {
+            val spider = jarLoader.getSpider(site, defaultJar)
+            safeJson(spider.playerContent(flag, id, emptyList()))
+        }
         var rawUrl = extractPlayUrl(root.opt("url"))
         if (rawUrl.isEmpty() && (id.startsWith("http://", true) || id.startsWith("https://", true))) rawUrl = id.trim()
         if (rawUrl.isEmpty()) throw IOException("该线路暂无可用播放地址，请尝试切换其他线路")
@@ -738,7 +834,7 @@ class MobileTvBoxSiteClient(
         if (rawValue == null || rawValue === JSONObject.NULL) return ""
         if (rawValue is JSONArray) {
             for (i in 0 until rawValue.length()) {
-                val item = rawValue.optString(i).trim()
+                val item = stripLabelPrefix(rawValue.optString(i))
                 if (isPlayableScheme(item)) return item
             }
             return ""
@@ -748,7 +844,17 @@ class MobileTvBoxSiteClient(
         if (text.startsWith("[") && text.endsWith("]")) {
             runCatching { JSONArray(text) }.getOrNull()?.let { return extractPlayUrl(it) }
         }
-        return text
+        for (part in text.split('#')) {
+            val cleaned = stripLabelPrefix(part)
+            if (isPlayableScheme(cleaned)) return cleaned
+        }
+        return stripLabelPrefix(text)
+    }
+
+    private fun stripLabelPrefix(raw: String): String {
+        val t = raw.trim()
+        val dollar = t.indexOf('$')
+        return if (dollar >= 0 && dollar + 1 < t.length) t.substring(dollar + 1).trim() else t
     }
 
     private fun isPlayableScheme(u: String): Boolean =
@@ -1016,7 +1122,7 @@ object MobileTvBoxRuntime {
             ).build()
             store = MobileVodStore(app)
             jarLoader = MobileTvBoxJarLoader(app, http)
-            siteClient = MobileTvBoxSiteClient(http, jarLoader)
+            siteClient = MobileTvBoxSiteClient(http, jarLoader, MobilePythonSpiderClient(app, http))
             localProxy = runCatching { MobileTvBoxLocalProxy { params -> jarLoader.proxy(params) } }.getOrNull()
             Thread({ runCatching { jarLoader.pruneDiskCache() } }, "mobile-jar-prune").apply { isDaemon = true }.start()
             initialized = true

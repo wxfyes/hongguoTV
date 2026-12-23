@@ -5,6 +5,7 @@ plugins {
     id("com.android.application")
     kotlin("android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.chaquo.python")
 }
 
 val signingProperties =
@@ -22,19 +23,27 @@ android {
 
     defaultConfig {
         applicationId = "com.family.hongguomobile"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toIntOrNull() ?: 10203
-        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.2.3"
+        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toIntOrNull() ?: 10300
+        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.3.0"
         buildConfigField("String", "REPOSITORY", "\"wxfyes/hongguoTV\"")
     }
 
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("armeabi-v7a", "arm64-v8a")
-            isUniversalApk = true
+    // Chaquopy Python 3.12 支持 64 位双架构（arm64-v8a 真机 + x86_64 模拟器）
+    flavorDimensions += "abi"
+    productFlavors {
+        create("arm64") {
+            dimension = "abi"
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+        create("universal") {
+            dimension = "abi"
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
         }
     }
 
@@ -81,6 +90,17 @@ android {
     kotlinOptions { jvmTarget = "17" }
     packaging {
         resources.excludes += setOf("META-INF/versions/**", "META-INF/*.kotlin_module")
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        pip {
+            install("requests")
+            install("lxml")
+            install("beautifulsoup4")
+        }
     }
 }
 

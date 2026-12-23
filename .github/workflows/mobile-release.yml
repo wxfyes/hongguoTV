@@ -66,6 +66,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -78,13 +81,11 @@ jobs:
           HONGGUOTV_MOBILE_VERSION_NAME: ${{ steps.ver.outputs.version }}
           HONGGUOTV_MOBILE_VERSION_CODE: ${{ steps.ver.outputs.code }}
         run: |
-          ./kotlin-tv/gradlew -p kotlin-tv :mobile:testDebugUnitTest :mobile:assembleRelease --console=plain
-          ls -lh kotlin-tv/mobile/build/outputs/apk/release/
+          ./kotlin-tv/gradlew -p kotlin-tv :mobile:testUniversalDebugUnitTest :mobile:assembleArm64Release :mobile:assembleUniversalRelease --console=plain
           mkdir -p mobile-dist
           ver="$HONGGUOTV_MOBILE_VERSION_NAME"
-          cp kotlin-tv/mobile/build/outputs/apk/release/mobile-universal-release.apk "mobile-dist/hongguo-mobile-${ver}-universal.apk"
-          cp kotlin-tv/mobile/build/outputs/apk/release/mobile-arm64-v8a-release.apk "mobile-dist/hongguo-mobile-${ver}-arm64-v8a.apk"
-          cp kotlin-tv/mobile/build/outputs/apk/release/mobile-armeabi-v7a-release.apk "mobile-dist/hongguo-mobile-${ver}-armeabi-v7a.apk"
+          cp kotlin-tv/mobile/build/outputs/apk/universal/release/mobile-universal-release.apk "mobile-dist/hongguo-mobile-${ver}-universal.apk"
+          cp kotlin-tv/mobile/build/outputs/apk/arm64/release/mobile-arm64-release.apk "mobile-dist/hongguo-mobile-${ver}-arm64-v8a.apk"
           (cd mobile-dist && sha256sum *.apk > SHA256SUMS)
           ls -lh mobile-dist
       - name: Publish non-latest Mobile Release
