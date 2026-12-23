@@ -2627,22 +2627,35 @@ class MainActivity : Activity() {
                             showCatalog()
                         }, selected = vodStore.navOrderPreset)
                     }
-                    val customStarts = listOf(-1 to "跟随下方启动页", 10 to "打开直进影视", 11 to "打开直进直播")
-                    val curStartIdx = customStarts.indexOfFirst { it.first == vodStore.customStartupTab }.coerceAtLeast(0)
-                    lateinit var customStartBtn: TextView
-                    customStartBtn = setting("启动优先页  ·  ${customStarts[curStartIdx].second}") {
-                        tvTools.choose("启动优先页", customStarts.map { it.second }, customStartBtn, { choice ->
-                            vodStore.customStartupTab = customStarts[choice].first
-                            customStartBtn.text = "启动优先页  ·  ${customStarts[choice].second}"
-                        }, selected = customStarts.indexOfFirst { it.first == vodStore.customStartupTab }.coerceAtLeast(0))
-                    }
-                    val labels = listOf("首页", "找剧", "排行榜", "收藏", "观看历史", "账户预约", "设置", "搜索", "随心看")
+                    val startupChoices = listOf(
+                        0 to "首页",
+                        10 to "影视",
+                        11 to "直播",
+                        8 to "随心看",
+                        1 to "找剧",
+                        2 to "排行榜",
+                        3 to "收藏",
+                        4 to "观看历史",
+                        5 to "账户预约",
+                        7 to "搜索",
+                        6 to "设置",
+                    )
+                    val curStartupTab = if (vodStore.customStartupTab in setOf(10, 11)) vodStore.customStartupTab else library.startupPage
+                    val curStartupIdx = startupChoices.indexOfFirst { it.first == curStartupTab }.coerceAtLeast(0)
                     lateinit var startup: TextView
-                    startup = setting("启动页面  ·  ${labels[library.startupPage]}") {
-                        tvTools.choose("启动页面", labels, startup, { choice ->
-                            library.startupPage = choice
-                            startup.text = "启动页面  ·  ${labels[choice]}"
-                        }, selected = library.startupPage)
+                    startup = setting("启动页面  ·  ${startupChoices[curStartupIdx].second}") {
+                        val activeTab = if (vodStore.customStartupTab in setOf(10, 11)) vodStore.customStartupTab else library.startupPage
+                        val activeIdx = startupChoices.indexOfFirst { it.first == activeTab }.coerceAtLeast(0)
+                        tvTools.choose("启动页面", startupChoices.map { it.second }, startup, { choice ->
+                            val pickedTab = startupChoices[choice].first
+                            if (pickedTab in setOf(10, 11)) {
+                                vodStore.customStartupTab = pickedTab
+                            } else {
+                                vodStore.customStartupTab = -1
+                                library.startupPage = pickedTab
+                            }
+                            startup.text = "启动页面  ·  ${startupChoices[choice].second}"
+                        }, selected = activeIdx)
                     }
                     toggle("随心看自动播放", library.homeAutoplay) { library.homeAutoplay = it }
                     val clocks = listOf("关闭", "操作时显示", "始终显示")

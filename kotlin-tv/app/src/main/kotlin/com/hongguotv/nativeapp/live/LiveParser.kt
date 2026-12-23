@@ -240,17 +240,17 @@ internal object LiveHealthCache {
  */
 internal class LiveHealthChecker(baseHttp: OkHttpClient) {
     private val probeHttp = baseHttp.newBuilder()
-        .connectTimeout(1600, TimeUnit.MILLISECONDS)
-        .readTimeout(2000, TimeUnit.MILLISECONDS)
-        .callTimeout(2800, TimeUnit.MILLISECONDS)
+        .connectTimeout(1200, TimeUnit.MILLISECONDS)
+        .readTimeout(1500, TimeUnit.MILLISECONDS)
+        .callTimeout(2100, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
 
-    private val racePool = Executors.newFixedThreadPool(4) { r ->
+    private val racePool = Executors.newFixedThreadPool(8) { r ->
         Thread(r, "hongguotv-live-race").apply { isDaemon = true }
     }
-    private val bgPool = Executors.newFixedThreadPool(4) { r ->
+    private val bgPool = Executors.newFixedThreadPool(6) { r ->
         Thread(r, "hongguotv-live-probe").apply { isDaemon = true }
     }
     private val raceGeneration = AtomicInteger(0)
@@ -261,13 +261,14 @@ internal class LiveHealthChecker(baseHttp: OkHttpClient) {
         val ordered = LiveHealthCache.orderedStreams(channel.streams)
         if (ordered.isEmpty() || closed.get()) return
         val first = ordered.first()
+        // 已有测活通过的线路 -> 0ms 直接秒播，绝不重复竞速等待！
         if (LiveHealthCache.get(first.url)?.status == StreamHealth.ALIVE || ordered.size == 1) {
             onResolved(first, 0, LiveHealthCache.get(first.url)?.status == StreamHealth.ALIVE)
             return
         }
 
         val ticket = raceGeneration.incrementAndGet()
-        val candidates = ordered.filter { LiveHealthCache.get(it.url)?.status != StreamHealth.DEAD }.take(5)
+        val candidates = ordered.filter { LiveHealthCache.get(it.url)?.status != StreamHealth.DEAD }.take(8)
         if (candidates.isEmpty()) {
             onResolved(first, 0, false)
             return
@@ -286,7 +287,13 @@ internal class LiveHealthChecker(baseHttp: OkHttpClient) {
                     onResolved(stream, idx, true)
                 } else if (remaining.decrementAndGet() == 0 && resolved.compareAndSet(false, true)) {
                     val freshOrdered = LiveHealthCache.orderedStreams(channel.streams)
-                    onResolved(freshOrdered.first(), 0, false)
+                    val nextUnknown = freshOrdered.firstOrNull { LiveHealthCache.get(it.url)?.status != StreamHealth.DEAD }
+                    if (nextUnknown != null) {
+                        val idx = freshOrdered.indexOfFirst { it.url == nextUnknown.url }.coerceAtLeast(0)
+                        onResolved(nextUnknown, idx, false)
+                    } else {
+                        onResolved(freshOrdered.first(), 0, false)
+                    }
                 }
             }
         }

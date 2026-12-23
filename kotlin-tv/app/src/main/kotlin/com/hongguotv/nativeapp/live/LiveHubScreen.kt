@@ -22,6 +22,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -68,6 +69,7 @@ internal class LiveHubScreen(
     private var playingGroupIndex = 0
     private var playingChannelIndex = 0
     private var playingStreamIndex = 0
+    private var currentStreamUrl = ""
     private var autoFailoverCount = 0
 
     private var previewPlayer: ExoPlayer? = null
@@ -562,7 +564,7 @@ internal class LiveHubScreen(
         }
     }
 
-    /** 换台入口：4 线并发竞速挑出最先吐出真实视频流的线路 + 异步拉取该台 EPG 节目预告！ */
+    /** 换台入口：已有测活线路 0ms 直接秒播；未测台 8 线并发极速竞速，0.2~0.8 秒锁定最快真活流！ */
     private fun startChannelWithRace() {
         val group = groups.getOrNull(playingGroupIndex) ?: return
         val ch = group.channels.getOrNull(playingChannelIndex) ?: return
@@ -571,24 +573,34 @@ internal class LiveHubScreen(
         releasePreviewPlayer()
 
         nowPlayingTitle.text = "${playingChannelIndex + 1}. ${ch.name}"
-        nowPlayingMeta.text = "${group.name} · 共 ${ch.streams.size} 条备线 · 正在极速择优…"
         updateCurrentChannelEpg(ch.name)
+
+        // 命中已测活缓存 -> 零等待直接起播，不再显示“竞速”再切一次！
+        val ordered = LiveHealthCache.orderedStreams(ch.streams)
+        val firstAlive = ordered.firstOrNull { LiveHealthCache.get(it.url)?.status == StreamHealth.ALIVE }
+        if (firstAlive != null) {
+            playingStreamIndex = ordered.indexOf(firstAlive).coerceAtLeast(0)
+            playPreviewDirect(resetFailover = false, explicitStream = firstAlive)
+            return
+        }
+
+        nowPlayingMeta.text = "${group.name} · 共 ${ch.streams.size} 条备线 · 极速择优中…"
         previewStatus.visibility = View.VISIBLE
-        previewStatus.text = "正在为 ${ch.name} 竞速挑最快线路…"
+        previewStatus.text = "正在为 ${ch.name} 8 线并发优选…"
         if (fullScreenMode) showFullHud()
 
-        healthChecker.raceBestStreamAsync(ch) { _, bestOrderedIdx, _ ->
+        healthChecker.raceBestStreamAsync(ch) { bestStream, bestOrderedIdx, _ ->
             main.post {
                 if (closed || ticket != playSerial) return@post
                 playingStreamIndex = bestOrderedIdx
                 autoFailoverCount = 0
                 refreshAllHealthBadges()
-                playPreviewDirect(resetFailover = false)
+                playPreviewDirect(resetFailover = false, explicitStream = bestStream)
             }
         }
     }
 
-    private fun playPreviewDirect(resetFailover: Boolean) {
+    private fun playPreviewDirect(resetFailover: Boolean, explicitStream: LiveStream? = null) {
         val group = groups.getOrNull(playingGroupIndex) ?: return
         val ch = group.channels.getOrNull(playingChannelIndex) ?: return
         val ordered = LiveHealthCache.orderedStreams(ch.streams)
@@ -597,7 +609,10 @@ internal class LiveHubScreen(
             playingStreamIndex = 0
             autoFailoverCount = 0
         }
-        val stream = ordered.getOrNull(playingStreamIndex) ?: ordered.first()
+        val stream = explicitStream ?: ordered.getOrNull(playingStreamIndex) ?: ordered.first()
+        currentStreamUrl = stream.url
+        playingStreamIndex = ordered.indexOfFirst { it.url == stream.url }.coerceAtLeast(0)
+
         TvBoxEngine.store.lastLiveGroup = group.name
         TvBoxEngine.store.lastLiveChannel = ch.name
         LiveSessionHolder.lastGroupIndex = playingGroupIndex
@@ -608,12 +623,13 @@ internal class LiveHubScreen(
         nowPlayingMeta.text = "${group.name} · 线路 ${playingStreamIndex + 1}/${ordered.size} · 移至画面按 OK 全屏"
         updateCurrentChannelEpg(ch.name)
         previewStatus.visibility = View.VISIBLE
-        previewStatus.text = "正在连接 ${ch.name}（线路 ${playingStreamIndex + 1}/${ordered.size}）…"
+        previewStatus.text = "正在连接 ${ch.name}…"
         if (fullScreenMode) showFullHud()
 
         releasePreviewPlayer()
         main.removeCallbacks(previewTimeoutTask)
-        main.postDelayed(previewTimeoutTask, 5_500L)
+        // 超时收紧到 3.8 秒，死源毫秒级果断切下一条活线
+        main.postDelayed(previewTimeoutTask, 3_800L)
 
         val safeHeaders = TvBoxSiteClient.sanitizeHttpHeaders(stream.headers)
         val ua = safeHeaders["User-Agent"] ?: safeHeaders["user-agent"] ?: Util.CHROME
@@ -622,7 +638,12 @@ internal class LiveHubScreen(
             .apply {
                 if (safeHeaders.isNotEmpty()) setDefaultRequestProperties(safeHeaders)
             }
+        // 直播低延迟秒播缓冲：收到 500ms 数据立即出首帧，比默认 2500ms 快 5 倍！
+        val fastLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(10_000, 25_000, 500, 1_500)
+            .build()
         val exo = ExoPlayer.Builder(activity, playbackRenderers(activity, null) { VideoDecoderMode.AUTOMATIC })
+            .setLoadControl(fastLoadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(activity, httpFactory)))
             .build()
         exo.addListener(object : Player.Listener {
@@ -630,7 +651,7 @@ internal class LiveHubScreen(
                 if (state == Player.STATE_READY) {
                     main.removeCallbacks(previewTimeoutTask)
                     previewStatus.visibility = View.GONE
-                    LiveHealthCache.put(stream.url, alive = true, latencyMs = 300L)
+                    LiveHealthCache.put(stream.url, alive = true, latencyMs = 250L)
                     refreshAllHealthBadges()
                 } else if (state == Player.STATE_ENDED) {
                     tryNextPreviewStream("流结束")
@@ -654,11 +675,18 @@ internal class LiveHubScreen(
     private fun tryNextPreviewStream(reason: String) {
         if (closed) return
         val ch = groups.getOrNull(playingGroupIndex)?.channels?.getOrNull(playingChannelIndex) ?: return
-        val maxTry = minOf(ch.streams.size, 6)
-        if (maxTry > 1 && autoFailoverCount + 1 < maxTry) {
+        if (currentStreamUrl.isNotEmpty()) {
+            LiveHealthCache.put(currentStreamUrl, alive = false, latencyMs = 9999L)
+        }
+        val ordered = LiveHealthCache.orderedStreams(ch.streams)
+        val maxTry = minOf(ordered.size, 6)
+        // 永远优先挑下一条非 DEAD 的最快活线/未测线，彻底避免沉底后索引错位或重撞死链！
+        val nextCandidate = ordered.firstOrNull { s ->
+            s.url != currentStreamUrl && LiveHealthCache.get(s.url)?.status != StreamHealth.DEAD
+        }
+        if (nextCandidate != null && autoFailoverCount + 1 < maxTry) {
             autoFailoverCount++
-            playingStreamIndex = (playingStreamIndex + 1) % ch.streams.size
-            playPreviewDirect(resetFailover = false)
+            playPreviewDirect(resetFailover = false, explicitStream = nextCandidate)
         } else {
             previewStatus.visibility = View.VISIBLE
             previewStatus.text = "${ch.name} 暂时无法连接（$reason），请按 ↑↓ 换台或 ←→ 切源"
