@@ -5,6 +5,10 @@ import com.hongguotv.core.AccountCredentials
 import com.hongguotv.core.CloudProfile
 import com.hongguotv.core.PlayerDeviceStore
 import com.hongguotv.core.Series
+import com.hongguotv.core.vod.MacCmsSite
+import com.hongguotv.core.vod.VodFavoriteEntry
+import com.hongguotv.core.vod.VodHistoryEntry
+import com.hongguotv.core.vod.VodSkipConfig
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,6 +32,7 @@ data class DesktopSettings(
     val autoNextSeries: Boolean = true,
     val volume: Int = 100,
     val playbackRoute: String = "AUTO",
+    val startupTab: String = "HOME",
 )
 
 /** 桌面端本地轻量 JSON 持久化存储（~/.hongguotv-desktop/）。 */
@@ -40,6 +45,11 @@ class DesktopStore(
     private val settingsFile get() = File(dir, "settings.json")
     private val searchHistoryFile get() = File(dir, "search_history.json")
     private val deviceFile get() = File(dir, "player_device.json")
+    private val vodHistoryFile get() = File(dir, "vod_history.json")
+    private val vodFavoritesFile get() = File(dir, "vod_favorites.json")
+    private val vodSkipFile get() = File(dir, "vod_skip_configs.json")
+    private val vodCustomSitesFile get() = File(dir, "vod_custom_sites.json")
+    private val mediaPrefsFile get() = File(dir, "vod_live_prefs.json")
 
     /** 持久化播放设备身份，与上游 TV 版一致，重启后复用同一注册设备避免反复注册触发风控。 */
     fun playerDeviceStore(): PlayerDeviceStore =
@@ -163,6 +173,7 @@ class DesktopStore(
                 autoNextSeries = o.optBoolean("autoNextSeries", true),
                 volume = o.optInt("volume", 100).coerceIn(0, 150),
                 playbackRoute = o.optString("playbackRoute", "AUTO").ifBlank { "AUTO" },
+                startupTab = o.optString("startupTab", "HOME").ifBlank { "HOME" },
             )
         }.getOrDefault(DesktopSettings())
     }
@@ -179,6 +190,7 @@ class DesktopStore(
                 .put("autoNextSeries", settings.autoNextSeries)
                 .put("volume", settings.volume)
                 .put("playbackRoute", settings.playbackRoute)
+                .put("startupTab", settings.startupTab)
         writeAtomic(settingsFile, o.toString(2))
     }
 
@@ -213,6 +225,171 @@ class DesktopStore(
     @Synchronized
     fun clearFeedCursor(channelKey: String) {
         File(dir, "feed_cursor_$channelKey.json").delete()
+    }
+
+    // ==================== 影视与直播持久化 ====================
+
+    @Synchronized
+    fun loadMediaPrefs(): JSONObject {
+        if (!mediaPrefsFile.isFile) return JSONObject()
+        return runCatching { JSONObject(mediaPrefsFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+    }
+
+    @Synchronized
+    fun updateMediaPref(key: String, value: String) {
+        val o = loadMediaPrefs()
+        o.put(key, value)
+        writeAtomic(mediaPrefsFile, o.toString(2))
+    }
+
+    @Synchronized
+    fun loadCustomVodSites(): List<MacCmsSite> {
+        if (!vodCustomSitesFile.isFile) return emptyList()
+        return runCatching {
+            val arr = JSONArray(vodCustomSitesFile.readText(Charsets.UTF_8))
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val api = o.optString("api").trim()
+                if (api.isEmpty()) return@mapNotNull null
+                MacCmsSite(
+                    key = o.optString("key").ifBlank { "custom_$i" },
+                    name = o.optString("name").ifBlank { "自定义站 ${i + 1}" },
+                    api = api,
+                    isCustom = true,
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun saveCustomVodSites(sites: List<MacCmsSite>) {
+        val arr = JSONArray()
+        sites.forEach { s ->
+            arr.put(JSONObject().put("key", s.key).put("name", s.name).put("api", s.api))
+        }
+        writeAtomic(vodCustomSitesFile, arr.toString(2))
+    }
+
+    @Synchronized
+    fun loadVodHistory(): List<VodHistoryEntry> {
+        if (!vodHistoryFile.isFile) return emptyList()
+        return runCatching {
+            val arr = JSONArray(vodHistoryFile.readText(Charsets.UTF_8))
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val vodId = o.optString("vodId")
+                val title = o.optString("title")
+                if (vodId.isBlank() || title.isBlank()) return@mapNotNull null
+                VodHistoryEntry(
+                    siteKey = o.optString("siteKey"),
+                    siteName = o.optString("siteName"),
+                    vodId = vodId,
+                    title = title,
+                    cover = o.optString("cover"),
+                    routeFlag = o.optString("routeFlag"),
+                    episodeName = o.optString("episodeName"),
+                    episodeIndex = o.optInt("episodeIndex", 0),
+                    positionMs = o.optLong("positionMs", 0L),
+                    durationMs = o.optLong("durationMs", 0L),
+                    updatedAt = o.optLong("updatedAt", 0L),
+                )
+            }.sortedByDescending { it.updatedAt }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun saveVodHistory(entry: VodHistoryEntry) {
+        val list = loadVodHistory().filterNot { it.siteKey == entry.siteKey && it.vodId == entry.vodId }.toMutableList()
+        list.add(0, entry)
+        val arr = JSONArray()
+        list.take(100).forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("siteKey", e.siteKey).put("siteName", e.siteName).put("vodId", e.vodId)
+                    .put("title", e.title).put("cover", e.cover).put("routeFlag", e.routeFlag)
+                    .put("episodeName", e.episodeName).put("episodeIndex", e.episodeIndex)
+                    .put("positionMs", e.positionMs).put("durationMs", e.durationMs).put("updatedAt", e.updatedAt)
+            )
+        }
+        writeAtomic(vodHistoryFile, arr.toString(2))
+    }
+
+    @Synchronized
+    fun vodHistoryFor(siteKey: String, vodId: String): VodHistoryEntry? =
+        loadVodHistory().firstOrNull { it.siteKey == siteKey && it.vodId == vodId }
+
+    @Synchronized
+    fun loadVodFavorites(): List<VodFavoriteEntry> {
+        if (!vodFavoritesFile.isFile) return emptyList()
+        return runCatching {
+            val arr = JSONArray(vodFavoritesFile.readText(Charsets.UTF_8))
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val vodId = o.optString("vodId")
+                val title = o.optString("title")
+                if (vodId.isBlank() || title.isBlank()) return@mapNotNull null
+                VodFavoriteEntry(
+                    siteKey = o.optString("siteKey"),
+                    siteName = o.optString("siteName"),
+                    vodId = vodId,
+                    title = title,
+                    cover = o.optString("cover"),
+                    remarks = o.optString("remarks"),
+                    savedAt = o.optLong("savedAt", 0L),
+                )
+            }.sortedByDescending { it.savedAt }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun toggleVodFavorite(entry: VodFavoriteEntry): Boolean {
+        val list = loadVodFavorites()
+        val exists = list.any { it.siteKey == entry.siteKey && it.vodId == entry.vodId }
+        val updated = if (exists) list.filterNot { it.siteKey == entry.siteKey && it.vodId == entry.vodId } else (listOf(entry) + list).take(200)
+        val arr = JSONArray()
+        updated.forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("siteKey", e.siteKey).put("siteName", e.siteName).put("vodId", e.vodId)
+                    .put("title", e.title).put("cover", e.cover).put("remarks", e.remarks).put("savedAt", e.savedAt)
+            )
+        }
+        writeAtomic(vodFavoritesFile, arr.toString(2))
+        return !exists
+    }
+
+    @Synchronized
+    fun isVodFavorite(siteKey: String, vodId: String): Boolean =
+        loadVodFavorites().any { it.siteKey == siteKey && it.vodId == vodId }
+
+    @Synchronized
+    fun vodSkipConfigFor(siteKey: String, vodId: String): VodSkipConfig {
+        if (siteKey.isBlank() || vodId.isBlank() || !vodSkipFile.isFile) return VodSkipConfig()
+        val root = runCatching { JSONObject(vodSkipFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+        val o = root.optJSONObject("$siteKey::$vodId") ?: return VodSkipConfig()
+        return VodSkipConfig(
+            introMs = o.optLong("introMs", 0L).coerceIn(0L, 10 * 60_000L),
+            outroMs = o.optLong("outroMs", 0L).coerceIn(0L, 10 * 60_000L),
+        )
+    }
+
+    @Synchronized
+    fun saveVodSkipConfig(siteKey: String, vodId: String, config: VodSkipConfig) {
+        if (siteKey.isBlank() || vodId.isBlank()) return
+        val root = if (vodSkipFile.isFile) runCatching { JSONObject(vodSkipFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject()) else JSONObject()
+        val key = "$siteKey::$vodId"
+        if (!config.hasAny) {
+            root.remove(key)
+        } else {
+            root.put(
+                key,
+                JSONObject()
+                    .put("introMs", config.introMs.coerceIn(0L, 10 * 60_000L))
+                    .put("outroMs", config.outroMs.coerceIn(0L, 10 * 60_000L))
+                    .put("at", System.currentTimeMillis()),
+            )
+        }
+        writeAtomic(vodSkipFile, root.toString(2))
     }
 
     private fun writeAtomic(target: File, content: String) {

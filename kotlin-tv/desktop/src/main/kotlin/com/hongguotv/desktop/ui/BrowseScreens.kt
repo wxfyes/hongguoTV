@@ -5,9 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -295,7 +301,12 @@ fun SearchScreen(vm: DesktopViewModel) {
                 OutlinedTextField(
                     value = vm.searchQuery,
                     onValueChange = { vm.onSearchQueryChange(it) },
-                    placeholder = { Text("输入剧名、演员或关键词，回车搜索…", color = CinemaColors.TextMuted) },
+                    placeholder = {
+                        Text(
+                            if (vm.searchScopeVod) "搜索电影 / 电视剧 / 动漫（支持首字母如 DPCQ），回车聚合搜索…" else "输入剧名、演员或关键词，回车搜索…",
+                            color = CinemaColors.TextMuted,
+                        )
+                    },
                     singleLine = true,
                     leadingIcon = {
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = CinemaColors.TextSecondary)
@@ -325,25 +336,35 @@ fun SearchScreen(vm: DesktopViewModel) {
                     modifier = Modifier.weight(1f),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ContentType.entries.forEach { type ->
+                    SelectablePill("搜短剧", selected = !vm.searchScopeVod) {
+                        vm.searchScopeVod = false
+                        if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
+                    }
+                    SelectablePill("搜影视", selected = vm.searchScopeVod) {
+                        vm.searchScopeVod = true
+                        if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
+                    }
+                    if (!vm.searchScopeVod) {
+                        ContentType.entries.forEach { type ->
+                            SelectablePill(
+                                text = type.label,
+                                selected = !vm.searchLongDrama && vm.searchType == type,
+                                onClick = {
+                                    vm.searchLongDrama = false
+                                    vm.searchType = type
+                                    if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
+                                },
+                            )
+                        }
                         SelectablePill(
-                            text = type.label,
-                            selected = !vm.searchLongDrama && vm.searchType == type,
+                            text = "长剧",
+                            selected = vm.searchLongDrama,
                             onClick = {
-                                vm.searchLongDrama = false
-                                vm.searchType = type
+                                vm.searchLongDrama = true
                                 if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
                             },
                         )
                     }
-                    SelectablePill(
-                        text = "长剧",
-                        selected = vm.searchLongDrama,
-                        onClick = {
-                            vm.searchLongDrama = true
-                            if (vm.searchQuery.isNotBlank()) vm.executeSearch(reset = true)
-                        },
-                    )
                 }
                 Button(
                     onClick = { vm.executeSearch(reset = true) },
@@ -414,12 +435,84 @@ fun SearchScreen(vm: DesktopViewModel) {
                             )
                         }
                     }
-                } else {
+                } else if (vm.searchScopeVod) {
+            if (vm.vodSearchLoading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = CinemaColors.Accent)
+                        Spacer(Modifier.height(10.dp))
+                        Text("正在并行聚合搜索全网影视资源站…", color = CinemaColors.TextSecondary, fontSize = 13.sp)
+                    }
+                }
+            } else if (vm.vodSearchError != null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(vm.vodSearchError ?: "搜索失败", color = CinemaColors.TextSecondary, fontSize = 14.sp)
+                }
+            } else if (vm.vodSearchItems.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("没有找到与「${vm.searchQuery}」相关的影视资源", color = CinemaColors.TextMuted, fontSize = 14.sp)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 156.dp),
+                    contentPadding = PaddingValues(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    items(vm.vodSearchItems, key = { "${it.siteKey}_${it.id}" }) { item ->
+                        DesktopVodCard(
+                            title = item.title,
+                            cover = item.cover,
+                            badge = item.remarks,
+                            subtitle = item.siteName,
+                            loader = vm.imageLoader,
+                            onClick = { vm.openVodFromSearch(item) },
+                        )
+                    }
+                }
+            }
+        } else {
                     Text(
                         "输入关键词即可搜索红果短剧 / 漫剧 / 长剧，支持自动联想词。",
                         color = CinemaColors.TextMuted,
                         fontSize = 14.sp,
                     )
+                }
+            }
+        } else if (vm.searchScopeVod) {
+            if (vm.vodSearchLoading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = CinemaColors.Accent)
+                        Spacer(Modifier.height(10.dp))
+                        Text("正在并行聚合搜索全网影视资源站…", color = CinemaColors.TextSecondary, fontSize = 13.sp)
+                    }
+                }
+            } else if (vm.vodSearchError != null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(vm.vodSearchError ?: "搜索失败", color = CinemaColors.TextSecondary, fontSize = 14.sp)
+                }
+            } else if (vm.vodSearchItems.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("没有找到与「${vm.searchQuery}」相关的影视资源", color = CinemaColors.TextMuted, fontSize = 14.sp)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 156.dp),
+                    contentPadding = PaddingValues(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    items(vm.vodSearchItems, key = { "${it.siteKey}_${it.id}" }) { item ->
+                        DesktopVodCard(
+                            title = item.title,
+                            cover = item.cover,
+                            badge = item.remarks,
+                            subtitle = item.siteName,
+                            loader = vm.imageLoader,
+                            onClick = { vm.openVodFromSearch(item) },
+                        )
+                    }
                 }
             }
         } else {

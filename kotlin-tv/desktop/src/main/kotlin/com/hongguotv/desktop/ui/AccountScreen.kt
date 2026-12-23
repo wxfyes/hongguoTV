@@ -357,6 +357,22 @@ private fun SettingsPanel(vm: DesktopViewModel) {
                     colors = SwitchDefaults.colors(checkedTrackColor = CinemaColors.Accent),
                 )
             }
+            Spacer(Modifier.height(12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("启动默认页面", color = CinemaColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("HOME" to "短剧", "VOD" to "影视", "LIVE" to "直播").forEach { (key, label) ->
+                        SelectablePill(
+                            text = label,
+                            selected = s.startupTab == key,
+                            onClick = {
+                                vm.updateSettings(s.copy(startupTab = key))
+                                vm.showToast("下次启动默认进入：$label")
+                            },
+                        )
+                    }
+                }
+            }
         }
 
         SettingsCard(title = "桌面版更新与运行环境") {

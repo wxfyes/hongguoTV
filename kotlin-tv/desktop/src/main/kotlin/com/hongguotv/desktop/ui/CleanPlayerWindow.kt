@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
 import com.hongguotv.desktop.DanmakuItem
+import com.hongguotv.desktop.DesktopPlaybackOwner
 import com.hongguotv.desktop.DesktopViewModel
 import java.awt.Cursor
 import java.awt.MouseInfo
@@ -237,10 +238,14 @@ fun WindowScope.CleanPlayerViewport(
             ) {
                 Text(
                     text =
-                        buildString {
-                            append(detail?.series?.title ?: vm.currentFeedSeries?.title ?: "")
-                            if (detail != null && detail.episodes.isNotEmpty()) {
-                                append(" · 第${vm.playingEpisodeIndex + 1}集")
+                        when (vm.playbackOwner) {
+                            DesktopPlaybackOwner.VOD -> vm.vodController.currentTitleLabel()
+                            DesktopPlaybackOwner.LIVE -> vm.liveController.currentTitleLabel()
+                            DesktopPlaybackOwner.DRAMA -> buildString {
+                                append(detail?.series?.title ?: vm.currentFeedSeries?.title ?: "")
+                                if (detail != null && detail.episodes.isNotEmpty()) {
+                                    append(" · 第${vm.playingEpisodeIndex + 1}集")
+                                }
                             }
                         },
                     color = Color.White,

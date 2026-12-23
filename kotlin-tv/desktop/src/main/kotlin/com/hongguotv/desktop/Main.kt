@@ -23,6 +23,8 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Leaderboard
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -57,6 +59,8 @@ import androidx.compose.ui.window.rememberWindowState
 import com.hongguotv.desktop.ui.AccountScreen
 import com.hongguotv.desktop.ui.CinemaColors
 import com.hongguotv.desktop.ui.CleanPlayerViewport
+import com.hongguotv.desktop.ui.DesktopLiveScreen
+import com.hongguotv.desktop.ui.DesktopVodScreen
 import com.hongguotv.desktop.ui.DetailScreen
 import com.hongguotv.desktop.ui.DiscoverScreen
 import com.hongguotv.desktop.ui.FeedScreen
@@ -147,11 +151,19 @@ fun main() = application {
                         true
                     }
                     Key.DirectionDown, Key.N -> {
-                        if (vm.isPlayerVisible) vm.playNextEpisode() else vm.nextFeedSeries()
+                        when (vm.playbackOwner) {
+                            DesktopPlaybackOwner.VOD -> vm.vodController.playNextEpisode(false)
+                            DesktopPlaybackOwner.LIVE -> vm.liveController.switchNextChannel(1)
+                            DesktopPlaybackOwner.DRAMA -> if (vm.isPlayerVisible) vm.playNextEpisode() else vm.nextFeedSeries()
+                        }
                         true
                     }
                     Key.DirectionUp, Key.P -> {
-                        if (vm.isPlayerVisible) vm.playPreviousEpisode() else vm.previousFeedSeries()
+                        when (vm.playbackOwner) {
+                            DesktopPlaybackOwner.VOD -> vm.vodController.playPreviousEpisode()
+                            DesktopPlaybackOwner.LIVE -> vm.liveController.switchNextChannel(-1)
+                            DesktopPlaybackOwner.DRAMA -> if (vm.isPlayerVisible) vm.playPreviousEpisode() else vm.previousFeedSeries()
+                        }
                         true
                     }
                     Key.D -> {
@@ -212,32 +224,42 @@ fun main() = application {
                         else -> false
                     }
                 }
-                if (!vm.isPlayerVisible) return@Window false
+                val vodPlaying = vm.currentTab == NavTab.VOD && vm.vodController.activeItem != null
+                val livePlaying = vm.currentTab == NavTab.LIVE
+                if (!vm.isPlayerVisible && !vodPlaying && !livePlaying) return@Window false
                 when (event.key) {
                     Key.Spacebar -> {
                         vm.player.togglePlayPause()
                         true
                     }
                     Key.DirectionRight -> {
-                        vm.player.seekRelative(5000L)
+                        if (!livePlaying) vm.player.seekRelative(5000L)
                         true
                     }
                     Key.DirectionLeft -> {
-                        vm.player.seekRelative(-5000L)
+                        if (!livePlaying) vm.player.seekRelative(-5000L)
                         true
                     }
                     Key.DirectionUp -> {
-                        val next = (vm.player.volume + 10).coerceAtMost(150)
-                        vm.player.setVolumeLevel(next)
-                        vm.updateSettings(vm.settings.copy(volume = next))
-                        vm.showToast("音量 $next%")
+                        if (livePlaying) {
+                            vm.liveController.switchNextChannel(-1)
+                        } else {
+                            val next = (vm.player.volume + 10).coerceAtMost(150)
+                            vm.player.setVolumeLevel(next)
+                            vm.updateSettings(vm.settings.copy(volume = next))
+                            vm.showToast("音量 $next%")
+                        }
                         true
                     }
                     Key.DirectionDown -> {
-                        val next = (vm.player.volume - 10).coerceAtLeast(0)
-                        vm.player.setVolumeLevel(next)
-                        vm.updateSettings(vm.settings.copy(volume = next))
-                        vm.showToast("音量 $next%")
+                        if (livePlaying) {
+                            vm.liveController.switchNextChannel(1)
+                        } else {
+                            val next = (vm.player.volume - 10).coerceAtLeast(0)
+                            vm.player.setVolumeLevel(next)
+                            vm.updateSettings(vm.settings.copy(volume = next))
+                            vm.showToast("音量 $next%")
+                        }
                         true
                     }
                     Key.C -> {
@@ -249,21 +271,35 @@ fun main() = application {
                         true
                     }
                     Key.Escape -> {
-                        if (vm.isFullscreen) vm.isFullscreen = false else vm.closePlayer()
+                        when {
+                            vm.isFullscreen -> vm.isFullscreen = false
+                            vodPlaying -> vm.vodController.closeVod()
+                            vm.isPlayerVisible -> vm.closePlayer()
+                        }
                         true
                     }
                     Key.D -> {
-                        val next = !vm.settings.danmakuEnabled
-                        vm.updateSettings(vm.settings.copy(danmakuEnabled = next))
-                        vm.showToast(if (next) "已开启弹幕" else "已关闭弹幕")
+                        if (vm.isPlayerVisible) {
+                            val next = !vm.settings.danmakuEnabled
+                            vm.updateSettings(vm.settings.copy(danmakuEnabled = next))
+                            vm.showToast(if (next) "已开启弹幕" else "已关闭弹幕")
+                        }
                         true
                     }
                     Key.N -> {
-                        vm.playNextEpisode()
+                        when {
+                            vodPlaying -> vm.vodController.playNextEpisode(false)
+                            livePlaying -> vm.liveController.switchNextChannel(1)
+                            else -> vm.playNextEpisode()
+                        }
                         true
                     }
                     Key.P -> {
-                        vm.playPreviousEpisode()
+                        when {
+                            vodPlaying -> vm.vodController.playPreviousEpisode()
+                            livePlaying -> vm.liveController.switchNextChannel(-1)
+                            else -> vm.playPreviousEpisode()
+                        }
                         true
                     }
                     else -> false
@@ -284,8 +320,9 @@ private fun DesktopAppShell(vm: DesktopViewModel, appIcon: BitmapPainter?) {
         if (vm.isPlayerVisible) {
             PlayerScreen(vm)
         } else {
+            val hideSidebar = vm.isFullscreen && (vm.currentTab == NavTab.LIVE || (vm.currentTab == NavTab.VOD && vm.vodController.activeItem != null))
             Row(modifier = Modifier.fillMaxSize()) {
-                SidebarNav(vm, appIcon)
+                if (!hideSidebar) SidebarNav(vm, appIcon)
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     val detail = vm.activeDetail
                     if (detail != null) {
@@ -295,6 +332,8 @@ private fun DesktopAppShell(vm: DesktopViewModel, appIcon: BitmapPainter?) {
                             NavTab.HOME -> if (vm.homeFeedMode) FeedScreen(vm) else HomeScreen(vm)
                             NavTab.DISCOVER -> DiscoverScreen(vm)
                             NavTab.RANK -> RankScreen(vm)
+                            NavTab.VOD -> DesktopVodScreen(vm)
+                            NavTab.LIVE -> DesktopLiveScreen(vm)
                             NavTab.SEARCH -> SearchScreen(vm)
                             NavTab.ACCOUNT -> AccountScreen(vm)
                         }
@@ -369,6 +408,8 @@ private fun SidebarNav(vm: DesktopViewModel, appIcon: BitmapPainter?) {
                 NavTab.HOME to Icons.Rounded.Home,
                 NavTab.DISCOVER to Icons.Rounded.Category,
                 NavTab.RANK to Icons.Rounded.Leaderboard,
+                NavTab.VOD to Icons.Rounded.Movie,
+                NavTab.LIVE to Icons.Rounded.LiveTv,
                 NavTab.SEARCH to Icons.Rounded.Search,
                 NavTab.ACCOUNT to Icons.Rounded.AccountCircle,
             )

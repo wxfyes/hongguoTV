@@ -41,6 +41,10 @@ import com.hongguotv.core.StreamLadder
 import com.hongguotv.core.TimedComments
 import com.hongguotv.core.TrialHint
 import com.hongguotv.core.WebLogin
+import com.hongguotv.core.vod.VodItem
+import com.hongguotv.core.vod.VodSuggestApi
+import com.hongguotv.desktop.ui.DesktopLiveController
+import com.hongguotv.desktop.ui.DesktopVodController
 import java.io.Closeable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,9 +60,13 @@ enum class NavTab(val label: String) {
     HOME("推荐"),
     DISCOVER("分类"),
     RANK("排行"),
+    VOD("影视"),
+    LIVE("直播"),
     SEARCH("搜索"),
     ACCOUNT("我的"),
 }
+
+enum class DesktopPlaybackOwner { DRAMA, VOD, LIVE }
 
 enum class DesktopFeedChannel(val label: String, val key: String, val category: DramaCategory?) {
     RECOMMEND("推荐", "recommend", null),
@@ -105,6 +113,13 @@ class DesktopViewModel : Closeable {
 
     // --- 导航与全局状态 ---
     var currentTab by mutableStateOf(NavTab.HOME)
+    var playbackOwner by mutableStateOf(DesktopPlaybackOwner.DRAMA)
+    var searchScopeVod by mutableStateOf(false)
+    var vodSearchItems by mutableStateOf<List<VodItem>>(emptyList())
+    var vodSearchLoading by mutableStateOf(false)
+    var vodSearchError by mutableStateOf<String?>(null)
+    val vodController: DesktopVodController by lazy { DesktopVodController(this) }
+    val liveController: DesktopLiveController by lazy { DesktopLiveController(this) }
     var activeDetail by mutableStateOf<Detail?>(null)
     var activeRelated by mutableStateOf<List<RelatedWork>>(emptyList())
     var detailLoading by mutableStateOf(false)
@@ -234,9 +249,30 @@ class DesktopViewModel : Closeable {
             cloudProfile = prof
             refreshCloudData()
         }
-        loadFeed(reset = true)
+        val initialTab = when (settings.startupTab) {
+            "VOD" -> NavTab.VOD
+            "LIVE" -> NavTab.LIVE
+            else -> NavTab.HOME
+        }
+        currentTab = initialTab
+        when (initialTab) {
+            NavTab.VOD -> vodController.ensureLoaded()
+            NavTab.LIVE -> liveController.ensureLoaded()
+            else -> loadFeed(reset = true)
+        }
         startProgressRecorder()
         checkDesktopUpdate(silent = true)
+    }
+
+    fun claimPlayback(owner: DesktopPlaybackOwner) {
+        if (playbackOwner != owner) {
+            if (playbackOwner == DesktopPlaybackOwner.DRAMA) {
+                playJob?.cancel()
+            } else if (playbackOwner == DesktopPlaybackOwner.VOD) {
+                vodController.saveProgress(force = true)
+            }
+            playbackOwner = owner
+        }
     }
 
     fun showToast(msg: String) {
@@ -250,14 +286,20 @@ class DesktopViewModel : Closeable {
     }
 
     fun selectTab(tab: NavTab) {
-        val leavingFeed = isFeedActive && tab != NavTab.HOME
+        val leavingHome = currentTab == NavTab.HOME && tab != NavTab.HOME
+        val leavingLive = currentTab == NavTab.LIVE && tab != NavTab.LIVE
+        val leavingVod = currentTab == NavTab.VOD && tab != NavTab.VOD
         currentTab = tab
         activeDetail = null
-        if (leavingFeed) {
+        if (leavingHome && playbackOwner == DesktopPlaybackOwner.DRAMA) player.pause()
+        if (leavingLive && playbackOwner == DesktopPlaybackOwner.LIVE) player.stop()
+        if (leavingVod && playbackOwner == DesktopPlaybackOwner.VOD) {
+            vodController.saveProgress(force = true)
             player.pause()
         }
         when (tab) {
             NavTab.HOME -> {
+                claimPlayback(DesktopPlaybackOwner.DRAMA)
                 if (homeFeedMode) {
                     if (feedItems.isEmpty() && !feedLoading) {
                         loadFeed(reset = true)
@@ -275,9 +317,18 @@ class DesktopViewModel : Closeable {
             }
             NavTab.DISCOVER -> if (discoverItems.isEmpty() && !discoverLoading) loadDiscover(reset = true)
             NavTab.RANK -> if (rankSnapshots[rankBoard] == null && !rankLoading) loadRank(rankBoard)
+            NavTab.VOD -> vodController.ensureLoaded()
+            NavTab.LIVE -> liveController.ensureLoaded()
             NavTab.ACCOUNT -> if (credentials != null && cloudHistory.isEmpty() && !cloudLoading) refreshCloudData()
             NavTab.SEARCH -> Unit
         }
+    }
+
+    fun openVodFromSearch(item: VodItem) {
+        currentTab = NavTab.VOD
+        activeDetail = null
+        isPlayerVisible = false
+        vodController.openVod(item)
     }
 
     fun toggleHomeFeedMode(enableFeed: Boolean) {
@@ -596,7 +647,11 @@ class DesktopViewModel : Closeable {
                 delay(260)
                 val list =
                     withContext(Dispatchers.IO) {
-                        runCatching { repo.searchSuggestions(trimmed) }.getOrDefault(emptyList())
+                        if (searchScopeVod) {
+                            runCatching { VodSuggestApi.fetchSuggestions(repo.http, trimmed) }.getOrDefault(emptyList())
+                        } else {
+                            runCatching { repo.searchSuggestions(trimmed) }.getOrDefault(emptyList())
+                        }
                     }
                 if (searchQuery.trim() == trimmed) searchSuggestions = list
             }
@@ -604,7 +659,7 @@ class DesktopViewModel : Closeable {
 
     fun executeSearch(keyword: String = searchQuery, reset: Boolean = true) {
         val q = keyword.trim().take(80)
-        if (q.isEmpty() || searchLoading) return
+        if (q.isEmpty()) return
         searchQuery = q
         searchSuggestions = emptyList()
         hasSearched = true
@@ -613,6 +668,20 @@ class DesktopViewModel : Closeable {
             searchHistory = updated
             store.saveSearchHistory(updated)
         }
+        if (searchScopeVod) {
+            if (vodSearchLoading) return
+            vodSearchLoading = true
+            vodSearchError = null
+            vodSearchItems = emptyList()
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { runCatching { vodController.aggregateSearch(q) } }
+                vodSearchLoading = false
+                res.onSuccess { vodSearchItems = it }
+                    .onFailure { vodSearchError = it.message ?: "影视聚合搜索失败" }
+            }
+            return
+        }
+        if (searchLoading) return
         val nextPage = if (reset) 1 else searchPage + 1
         searchLoading = true
         searchError = null
@@ -732,6 +801,7 @@ class DesktopViewModel : Closeable {
                     ?.takeIf { it > 2000L }
                 ?: 0L
 
+        claimPlayback(DesktopPlaybackOwner.DRAMA)
         playingDetail = detail
         playingEpisodeIndex = idx
         isPlayerVisible = true
@@ -739,6 +809,7 @@ class DesktopViewModel : Closeable {
     }
 
     fun playFromHistory(series: Series, episodeIndex: Int, positionMs: Long) {
+        claimPlayback(DesktopPlaybackOwner.DRAMA)
         playingDetail = Detail(series, emptyList())
         playingEpisodeIndex = episodeIndex.coerceAtLeast(0)
         isPlayerVisible = true
@@ -1144,6 +1215,17 @@ class DesktopViewModel : Closeable {
     }
 
     private fun onPlaybackFinished() {
+        when (playbackOwner) {
+            DesktopPlaybackOwner.VOD -> {
+                vodController.onPlaybackFinished()
+                return
+            }
+            DesktopPlaybackOwner.LIVE -> {
+                liveController.onPlaybackError()
+                return
+            }
+            DesktopPlaybackOwner.DRAMA -> Unit
+        }
         saveCurrentProgress(forceCloud = true)
         val detail = playingDetail ?: return
         if (!isPlayerVisible && currentTab == NavTab.HOME && homeFeedMode) {
@@ -1228,7 +1310,11 @@ class DesktopViewModel : Closeable {
     }
 
     private fun onPlaybackError(msg: String) {
-        playerError = msg
+        when (playbackOwner) {
+            DesktopPlaybackOwner.VOD -> vodController.onPlaybackError(msg)
+            DesktopPlaybackOwner.LIVE -> liveController.onPlaybackError()
+            DesktopPlaybackOwner.DRAMA -> playerError = msg
+        }
     }
 
     private fun loadEpisodeComments(seriesId: String, episodeId: String) {
@@ -1309,7 +1395,9 @@ class DesktopViewModel : Closeable {
                 var ticks = 0
                 while (isActive) {
                     delay(1000)
-                    if ((isPlayerVisible || isFeedActive) && player.isPlaying) {
+                    if (playbackOwner == DesktopPlaybackOwner.VOD) {
+                        vodController.onTick(player.positionMs, player.durationMs, player.isPlaying)
+                    } else if (playbackOwner == DesktopPlaybackOwner.DRAMA && (isPlayerVisible || isFeedActive) && player.isPlaying) {
                         maybePrefetchNextEpisode()
                         ticks++
                         if (ticks % 3 == 0) {
@@ -1588,6 +1676,8 @@ class DesktopViewModel : Closeable {
         if (closed) return
         closed = true
         runCatching { saveCurrentProgress(forceCloud = false) }
+        runCatching { vodController.saveProgress(force = true) }
+        runCatching { liveController.close() }
         clearPrefetch()
         qrPollJob?.cancel()
         playJob?.cancel()
