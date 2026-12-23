@@ -37,7 +37,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
@@ -80,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hongguotv.core.vod.MacCmsClient
+import com.hongguotv.core.vod.MacCmsConfigImporter
 import com.hongguotv.core.vod.MacCmsSite
 import com.hongguotv.core.vod.VodCategory
 import com.hongguotv.core.vod.VodDetail
@@ -162,19 +165,64 @@ class DesktopVodController(private val vm: DesktopViewModel) {
         favorites = vm.store.loadVodFavorites()
     }
 
-    fun addCustomSite(name: String, apiUrl: String) {
-        val cleanApi = apiUrl.trim()
-        if (!cleanApi.startsWith("http")) {
-            vm.showToast("请输入有效的 http(s):// 苹果 CMS 接口地址")
+    var importingSources by mutableStateOf(false)
+
+    fun addCustomSiteOrConfig(name: String, inputUrl: String, onDone: () -> Unit = {}) {
+        val cleanUrl = inputUrl.trim()
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
+            vm.showToast("请输入有效的 http:// 或 https:// 地址")
             return
         }
-        val cleanName = name.trim().ifEmpty { "自定义影视站" }
-        val custom = vm.store.loadCustomVodSites().filterNot { it.api == cleanApi }
-        val newSite = MacCmsSite("custom_${System.currentTimeMillis()}", cleanName, cleanApi, isCustom = true)
-        vm.store.saveCustomVodSites(listOf(newSite) + custom)
+        if (importingSources) return
+        importingSources = true
+        vm.scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { MacCmsConfigImporter.importFromUrl(vm.repo.http, cleanUrl, name.trim()) }
+            }
+            importingSources = false
+            res.onSuccess { imported ->
+                if (imported.sites.isEmpty()) {
+                    val hint = if (imported.skippedUnsupportedCount > 0) {
+                        "该配置中的 ${imported.skippedUnsupportedCount} 个站点均为 Android JAR / Python 脚本，桌面端仅支持 MacCMS（type=0/1）站点"
+                    } else {
+                        "未在该链接中解析到可用影视站点"
+                    }
+                    vm.showToast(hint)
+                    return@onSuccess
+                }
+                val existing = vm.store.loadCustomVodSites()
+                val newApis = imported.sites.map { it.api }.toHashSet()
+                val merged = (imported.sites + existing.filterNot { it.api in newApis }).take(40)
+                vm.store.saveCustomVodSites(merged)
+                rebuildSites()
+                switchSite(imported.sites.first(), force = true)
+                val skipTip = if (imported.skippedUnsupportedCount > 0) "（已跳过 ${imported.skippedUnsupportedCount} 个非 CMS 站）" else ""
+                vm.showToast("已成功导入 ${imported.sites.size} 个影视源$skipTip")
+                onDone()
+            }.onFailure { err ->
+                vm.showToast("导入失败：${err.message ?: "请检查链接与网络"}")
+            }
+        }
+    }
+
+    fun removeCustomSite(site: MacCmsSite) {
+        if (!site.isCustom) return
+        val remaining = vm.store.loadCustomVodSites().filterNot { it.api == site.api }
+        vm.store.saveCustomVodSites(remaining)
         rebuildSites()
-        switchSite(newSite, force = true)
-        vm.showToast("已添加影视源：$cleanName")
+        if (activeSite?.api == site.api) {
+            sites.firstOrNull()?.let { switchSite(it, force = true) }
+        }
+        vm.showToast("已删除自定义源：${site.name}")
+    }
+
+    fun onPlayingReady() {
+        if (playStatusText.isNotEmpty()) {
+            playStatusText = ""
+            val site = activeSite
+            val route = detail?.routes?.getOrNull(routeIndex)
+            if (site != null && route != null) VodRouteHealthCache.markSuccess(site.key, route.flag, 300L)
+        }
     }
 
     fun switchSite(site: MacCmsSite, force: Boolean = false) {
@@ -715,16 +763,22 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
     if (showAddDialog) {
         var siteName by remember { mutableStateOf("") }
         var siteUrl by remember { mutableStateOf("") }
+        val customSites = ctrl.sites.filter { it.isCustom }
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             containerColor = CinemaColors.Surface,
-            title = { Text("添加自定义苹果 CMS 影视源", color = CinemaColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("自定义影视源（支持单站 CMS 或 TVBox JSON 批量导入）", color = CinemaColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "支持直接填苹果 CMS 接口（.../api.php/provide/vod/），或贴 TVBox 单仓/多仓 JSON 链接自动提取其中所有 type=0/1 站点。",
+                        color = CinemaColors.TextMuted,
+                        fontSize = 12.sp,
+                    )
                     OutlinedTextField(
                         value = siteName,
                         onValueChange = { siteName = it },
-                        label = { Text("站点名称") },
+                        label = { Text("站点名称（批量导入 JSON 时可留空）") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = CinemaColors.Accent,
@@ -737,7 +791,7 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
                     OutlinedTextField(
                         value = siteUrl,
                         onValueChange = { siteUrl = it },
-                        label = { Text("接口地址（.../api.php/provide/vod/）") },
+                        label = { Text("苹果 CMS 接口或 TVBox JSON 配置链接") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = CinemaColors.Accent,
@@ -747,15 +801,42 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (customSites.isNotEmpty()) {
+                        HorizontalDivider(color = CinemaColors.Border.copy(alpha = 0.5f))
+                        Text("已导入的自定义源（${customSites.size}）：", color = CinemaColors.TextSecondary, fontSize = 12.sp)
+                        Column(
+                            modifier = Modifier.fillMaxWidth().height(150.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            customSites.forEach { cs ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(CinemaColors.SurfaceElevated)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(cs.name, color = CinemaColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text(cs.api, color = CinemaColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(onClick = { ctrl.removeCustomSite(cs) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = CinemaColors.Accent, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = { showAddDialog = false; ctrl.addCustomSite(siteName, siteUrl) },
+                    enabled = !ctrl.importingSources,
+                    onClick = { ctrl.addCustomSiteOrConfig(siteName, siteUrl) { showAddDialog = false } },
                     colors = ButtonDefaults.buttonColors(containerColor = CinemaColors.Accent),
-                ) { Text("添加并切换") }
+                ) { Text(if (ctrl.importingSources) "解析导入中…" else "导入并切换") }
             },
-            dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("取消", color = CinemaColors.TextSecondary) } },
+            dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("关闭", color = CinemaColors.TextSecondary) } },
         )
     }
 }
@@ -827,6 +908,12 @@ private fun DesktopVodPlayerView(vm: DesktopViewModel, ctrl: DesktopVodControlle
     val duration = player.durationMs.coerceAtLeast(1L)
     val detail = ctrl.detail
     val currentRoute = detail?.routes?.getOrNull(ctrl.routeIndex)
+
+    LaunchedEffect(player.isPlaying, player.frame, ctrl.playStatusText) {
+        if (vm.playbackOwner == DesktopPlaybackOwner.VOD && player.isPlaying && player.frame != null && ctrl.playStatusText.isNotEmpty()) {
+            ctrl.onPlayingReady()
+        }
+    }
 
     Row(Modifier.fillMaxSize().background(CinemaColors.Bg)) {
         // 左侧播放大屏

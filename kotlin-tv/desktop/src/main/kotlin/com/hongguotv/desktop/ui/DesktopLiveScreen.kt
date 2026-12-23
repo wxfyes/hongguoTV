@@ -307,8 +307,8 @@ fun DesktopLiveScreen(vm: DesktopViewModel) {
     var drawerGroupIdx by remember { mutableIntStateOf(ctrl.groupIndex) }
 
     LaunchedEffect(Unit) { ctrl.ensureLoaded() }
-    LaunchedEffect(vm.player.isPlaying) {
-        if (vm.playbackOwner == DesktopPlaybackOwner.LIVE && vm.player.isPlaying) {
+    LaunchedEffect(vm.player.isPlaying, vm.player.frame, ctrl.statusText) {
+        if (vm.playbackOwner == DesktopPlaybackOwner.LIVE && vm.player.isPlaying && vm.player.frame != null && ctrl.statusText.isNotEmpty()) {
             ctrl.onPlayingReady()
         }
     }

@@ -9,6 +9,7 @@ import com.hongguotv.core.live.LiveParser
 import com.hongguotv.core.live.LiveStream
 import com.hongguotv.core.live.StreamHealth
 import com.hongguotv.core.vod.MacCmsClient
+import com.hongguotv.core.vod.MacCmsConfigImporter
 import com.hongguotv.core.vod.MacCmsSite
 import com.hongguotv.core.vod.VodEpisode
 import com.hongguotv.core.vod.VodRoute
@@ -117,5 +118,27 @@ class LiveAndVodCoreTest {
         assertEquals(listOf(1, 0), VodRouteHealthCache.orderedRouteIndices("s1", routes))
 
         assertEquals(listOf("斗破苍穹"), VodSuggestApi.parseYoukuJson("""{"r":[{"w":"斗破苍穹"}]}"""))
+    }
+
+    @Test
+    fun importsDesktopMacCmsSitesFromTvBoxJsonAndSkipsAndroidOnlySpiders() {
+        val rawJson = """
+            {
+              // 混合配置
+              "sites": [
+                {"key": "zd", "name": "最大资源", "type": 1, "api": "https://api.zuidapi.com/api.php/provide/vod/"},
+                {"key": "xml1", "name": "XML站", "type": 0, "api": "https://xml.example.com/api.php/provide/vod/"},
+                {"key": "jar1", "name": "饭太硬JAR", "type": 3, "api": "csp_Rebo"},
+                {"key": "py1", "name": "Python站", "type": 3, "api": "https://example.com/a.py"},
+              ]
+            }
+        """.trimIndent()
+        val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + "**".toByteArray() +
+            java.util.Base64.getEncoder().encode(rawJson.toByteArray(Charsets.UTF_8))
+        val decoded = MacCmsConfigImporter.decodePayload(fakeJpeg)
+        val parsed = MacCmsConfigImporter.parseConfigSites("https://example.com/tv.json", MacCmsConfigImporter.parseRelaxedJson(decoded))
+        assertEquals(listOf("最大资源", "XML站"), parsed.sites.map { it.name })
+        assertEquals(2, parsed.skippedUnsupportedCount)
+        assertTrue(MacCmsConfigImporter.looksLikeDirectCmsEndpoint("https://api.zuidapi.com/api.php/provide/vod/"))
     }
 }

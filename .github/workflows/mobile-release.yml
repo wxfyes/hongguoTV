@@ -110,6 +110,28 @@ jobs:
             gh release create "$TAG" --repo "${{ github.repository }}" --latest=false \
               --title "红果短剧 手机版 v${VER}" --notes "$NOTES" mobile-dist/*
           fi
+
+          # 同步更新独立国内免外网检查更新渠道（mobile-latest，绝不覆盖 TV 端 latest）
+          APK_NAME="hongguo-mobile-${VER}-universal.apk"
+          APK_SIZE=$(stat -c%s "mobile-dist/${APK_NAME}")
+          python3 - <<PYEOF > mobile-dist/mobile-update.json
+          import json
+          data = {
+            "version": "${VER}",
+            "tag": "${TAG}",
+            "apkName": "${APK_NAME}",
+            "apkUrl": "https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}",
+            "sizeBytes": int("${APK_SIZE}"),
+            "notes": """${NOTES}""".strip(),
+          }
+          print(json.dumps(data, ensure_ascii=False, indent=2))
+          PYEOF
+          if gh release view "mobile-latest" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "mobile-latest" --repo "${{ github.repository }}" mobile-dist/mobile-update.json --clobber
+          else
+            gh release create "mobile-latest" --repo "${{ github.repository }}" --latest=false \
+              --title "红果手机版 更新通道元数据" --notes "供手机端国内免外网自动检查更新使用（非 TV 端）" mobile-dist/mobile-update.json
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-apks

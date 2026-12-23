@@ -412,10 +412,16 @@ private fun SettingsPanel(vm: DesktopViewModel) {
                 val rel = vm.updateInfo
                 if (rel != null) {
                     Button(
-                        onClick = { openInBrowser(rel.assetUrl ?: rel.releaseUrl) },
+                        onClick = { openInBrowser(rel.acceleratedAssetUrl ?: rel.assetUrl ?: rel.releaseUrl) },
                         colors = ButtonDefaults.buttonColors(containerColor = CinemaColors.Accent),
                     ) {
-                        Text("下载 v${rel.version}")
+                        Text("国内高速下载 v${rel.version}")
+                    }
+                    OutlinedButton(
+                        onClick = { openInBrowser(rel.assetUrl ?: rel.releaseUrl) },
+                        border = BorderStroke(1.dp, CinemaColors.Border),
+                    ) {
+                        Text("GitHub 原链", color = CinemaColors.TextSecondary)
                     }
                 }
             }

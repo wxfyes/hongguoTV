@@ -57,6 +57,35 @@ jobs:
               --title "红果 TV 桌面版 v${VER}" --notes "$NOTES"
           fi
 
+          # 同步更新桌面端独立国内免外网更新通道元数据（desktop-latest，绝不覆盖 TV 端 latest）
+          python3 - <<PYEOF > desktop-update.json
+          import json
+          repo = "${{ github.repository }}"
+          ver = "${VER}"
+          tag = "${TAG}"
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          data = {
+            "version": ver,
+            "tag": tag,
+            "releaseUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+            "assets": [
+              {"name": f"HongguoTV-Desktop-{ver}-windows-x64.msi", "url": f"{base}/HongguoTV-Desktop-{ver}-windows-x64.msi"},
+              {"name": f"HongguoTV-Desktop-{ver}-windows-x64-portable.zip", "url": f"{base}/HongguoTV-Desktop-{ver}-windows-x64-portable.zip"},
+              {"name": f"HongguoTV-Desktop-{ver}-macos-x64.dmg", "url": f"{base}/HongguoTV-Desktop-{ver}-macos-x64.dmg"},
+              {"name": f"HongguoTV-Desktop-{ver}-macos-arm64.dmg", "url": f"{base}/HongguoTV-Desktop-{ver}-macos-arm64.dmg"},
+              {"name": f"HongguoTV-Desktop-{ver}-linux-amd64.deb", "url": f"{base}/HongguoTV-Desktop-{ver}-linux-amd64.deb"},
+            ],
+            "notes": """${NOTES}""".strip(),
+          }
+          print(json.dumps(data, ensure_ascii=False, indent=2))
+          PYEOF
+          if gh release view "desktop-latest" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "desktop-latest" --repo "${{ github.repository }}" desktop-update.json --clobber
+          else
+            gh release create "desktop-latest" --repo "${{ github.repository }}" --latest=false \
+              --title "红果桌面版 更新通道元数据" --notes "供桌面端国内免外网自动检查更新使用（非 TV 端）" desktop-update.json
+          fi
+
   build-windows:
     needs: [prepare-release]
     if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped') && !startsWith(github.ref_name, 'desktop-macos-v') && github.event.inputs.only_macos != 'true'

@@ -24,8 +24,8 @@ android {
         applicationId = "com.family.hongguomobile"
         minSdk = 23
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toIntOrNull() ?: 10200
-        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.2.0"
+        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toIntOrNull() ?: 10201
+        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.2.1"
         buildConfigField("String", "REPOSITORY", "\"wxfyes/hongguoTV\"")
     }
 
@@ -111,4 +111,5 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

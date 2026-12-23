@@ -2,7 +2,9 @@
 package com.hongguotv.core.vod
 
 import java.io.IOException
+import java.net.URI
 import java.net.URLEncoder
+import java.util.Base64
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -247,5 +249,132 @@ class MacCmsClient(baseHttp: OkHttpClient) {
                 routes = VodUrlUtils.parseRoutes(flags.joinToString("$$$"), urlGroups.joinToString("$$$"), preferM3u8 = true),
             )
         }
+    }
+}
+
+/**
+ * 桌面端通用影视源智能导入器：
+ * - 若输入单个苹果 CMS 接口地址（含 /provide/vod 或 apijson.php），直接包装为单站点；
+ * - 若输入 TVBox 单仓 / 多仓 JSON（含图片隐写壳 "**" + Base64 与 // 注释宽松 JSON），
+ *   自动展开并批量提取全部桌面端可直连播放的 type=0 / type=1（MacCMS XML/JSON）站点。
+ */
+object MacCmsConfigImporter {
+    private val lineCommentRegex = Regex("""(?m)^\s*//.*$""")
+    private val trailingCommaRegex = Regex(""",\s*([}\]])""")
+    private val hiddenSiteKeywords = listOf("伦理", "福利", "成人", "里番", "情色", "写真", "三级", "AV", "午夜", "🔞", "吃瓜")
+
+    data class ImportResult(
+        val sites: List<MacCmsSite>,
+        val skippedUnsupportedCount: Int,
+    )
+
+    fun importFromUrl(http: OkHttpClient, rawUrl: String, fallbackName: String = "自定义影视站", depth: Int = 0): ImportResult {
+        if (depth > 2) return ImportResult(emptyList(), 0)
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) {
+            throw IOException("请输入有效的 http:// 或 https:// 地址")
+        }
+        val ascii = VodUrlUtils.toAsciiUrl(trimmed)
+        if (looksLikeDirectCmsEndpoint(ascii)) {
+            val key = "custom_${ascii.hashCode().toUInt()}"
+            return ImportResult(listOf(MacCmsSite(key, fallbackName.ifBlank { "自定义影视站" }, trimmed, isCustom = true)), 0)
+        }
+        val fastHttp = http.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+        val req = Request.Builder()
+            .url(ascii)
+            .header("User-Agent", VodUrlUtils.TVBOX_UA)
+            .header("Accept", "*/*")
+            .get()
+            .build()
+        val rawBytes = fastHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("拉取配置失败（HTTP ${resp.code}）")
+            resp.body?.bytes() ?: throw IOException("配置内容为空")
+        }
+        val text = decodePayload(rawBytes)
+        val json = parseRelaxedJson(text)
+        // 兼容多仓 {"urls":[{"url":"..."}]}
+        val multi = json.optJSONArray("urls")
+        if (multi != null && multi.length() > 0 && !json.has("sites")) {
+            val merged = mutableListOf<MacCmsSite>()
+            var skippedTotal = 0
+            for (i in 0 until minOf(multi.length(), 4)) {
+                val subUrl = multi.optJSONObject(i)?.optString("url").orEmpty().trim()
+                if (subUrl.startsWith("http")) {
+                    val sub = runCatching { importFromUrl(http, subUrl, fallbackName, depth + 1) }.getOrNull()
+                    if (sub != null) {
+                        merged += sub.sites
+                        skippedTotal += sub.skippedUnsupportedCount
+                    }
+                }
+            }
+            return ImportResult(merged.distinctBy { it.api }, skippedTotal)
+        }
+        return parseConfigSites(ascii, json)
+    }
+
+    fun looksLikeDirectCmsEndpoint(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("/provide/vod") || u.contains("apijson.php") || u.contains("apixml.php")
+    }
+
+    fun decodePayload(raw: ByteArray): String {
+        val text = String(raw, Charsets.UTF_8).trim()
+        if (text.startsWith("{") && text.endsWith("}")) return text
+        for (i in 0..(raw.size - 2)) {
+            if (raw[i] == '*'.code.toByte() && raw[i + 1] == '*'.code.toByte()) {
+                val b64 = String(raw, i + 2, raw.size - i - 2, Charsets.UTF_8).trim()
+                val dec = runCatching { String(Base64.getMimeDecoder().decode(b64), Charsets.UTF_8) }.getOrNull()
+                if (!dec.isNullOrBlank() && dec.contains("{")) return dec
+                break
+            }
+        }
+        val plain = runCatching { String(Base64.getMimeDecoder().decode(text), Charsets.UTF_8) }.getOrNull()
+        if (!plain.isNullOrBlank() && plain.contains("{")) return plain
+        return text
+    }
+
+    fun parseRelaxedJson(raw: String): JSONObject {
+        val clean = raw.removePrefix("\uFEFF")
+            .replace(lineCommentRegex, "")
+            .replace(trailingCommaRegex, "$1")
+            .trim()
+        val s = clean.indexOf('{')
+        val e = clean.lastIndexOf('}')
+        if (s < 0 || e <= s) throw IOException("未识别到有效的 JSON 配置文件")
+        return JSONObject(clean.substring(s, e + 1))
+    }
+
+    fun parseConfigSites(baseUrl: String, root: JSONObject): ImportResult {
+        val arr = root.optJSONArray("sites") ?: return ImportResult(emptyList(), 0)
+        val out = mutableListOf<MacCmsSite>()
+        var skipped = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name").trim()
+            val type = o.optInt("type", -1)
+            val apiRaw = o.optString("api").trim()
+            if (name.isEmpty() || apiRaw.isEmpty()) continue
+            if (hiddenSiteKeywords.any { name.contains(it, ignoreCase = true) }) continue
+            val resolvedApi = resolveRelative(baseUrl, apiRaw)
+            val isCms = (type == 0 || type == 1) && (resolvedApi.startsWith("http://", true) || resolvedApi.startsWith("https://", true))
+            if (isCms) {
+                val key = o.optString("key").trim().ifEmpty { "cms_${resolvedApi.hashCode().toUInt()}" }
+                out += MacCmsSite("imp_$key", name, resolvedApi, isCustom = true)
+            } else {
+                skipped++
+            }
+        }
+        return ImportResult(out.distinctBy { it.api }, skipped)
+    }
+
+    private fun resolveRelative(baseUrl: String, target: String): String {
+        if (target.startsWith("http://", true) || target.startsWith("https://", true)) return target
+        return runCatching { URI(baseUrl).resolve(target).toString() }.getOrDefault(target)
     }
 }

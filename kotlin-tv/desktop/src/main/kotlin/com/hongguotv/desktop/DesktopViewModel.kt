@@ -109,6 +109,7 @@ class DesktopViewModel : Closeable {
         VlcPlayerController(
             onFinished = { onPlaybackFinished() },
             onError = { msg -> onPlaybackError(msg) },
+            onPlaying = { onPlaybackPlaying() },
         )
 
     // --- 导航与全局状态 ---
@@ -1307,6 +1308,14 @@ class DesktopViewModel : Closeable {
                 showToast(pick.toastText())
                 startEpisodePlayback(nextDetail, 0, 0L, settings.maxQuality)
             }
+    }
+
+    private fun onPlaybackPlaying() {
+        when (playbackOwner) {
+            DesktopPlaybackOwner.LIVE -> liveController.onPlayingReady()
+            DesktopPlaybackOwner.VOD -> vodController.onPlayingReady()
+            DesktopPlaybackOwner.DRAMA -> Unit
+        }
     }
 
     private fun onPlaybackError(msg: String) {

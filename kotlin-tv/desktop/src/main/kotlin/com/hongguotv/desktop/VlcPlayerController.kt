@@ -44,6 +44,7 @@ import uk.co.caprica.vlcj.player.embedded.videosurface.callback.format.RV32Buffe
 class VlcPlayerController(
     private val onFinished: () -> Unit,
     private val onError: (String) -> Unit,
+    private val onPlaying: () -> Unit = {},
 ) : Closeable {
 
     var frame by mutableStateOf<ImageBitmap?>(null)
@@ -209,6 +210,7 @@ class VlcPlayerController(
                         SwingUtilities.invokeLater {
                             if (!disposed) {
                                 isPlaying = true
+                                onPlaying()
                             }
                         }
                         // 绝不在 libvlc 原生事件回调线程里同步调用 libvlc API（否则暂停/恢复必触发重入死锁）
@@ -309,6 +311,7 @@ class VlcPlayerController(
         playbackRate = rate
         positionMs = startPositionMs.coerceAtLeast(0L)
         durationMs = 0L
+        isPlaying = false
         if (!seamless) isBuffering = true
         runVlc { player ->
             player.media().play(url)

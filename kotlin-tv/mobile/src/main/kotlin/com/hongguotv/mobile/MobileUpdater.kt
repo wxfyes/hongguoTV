@@ -21,16 +21,43 @@ data class MobileReleaseInfo(
     val notes: String,
 )
 
-/** 手机端独立更新检查与下载安装（仅追踪 mobile-v* Release，含国内镜像兜底，与 TV/桌面端隔离）。 */
+/**
+ * 手机端独立更新检查与下载安装（仅追踪 mobile-v* Release，与 TV/桌面端完全隔离）：
+ * - 检查更新优先经国内免外网镜像（gh-proxy.org）拉取固定渠道 mobile-latest/mobile-update.json，
+ *   失败时自动回退 GitHub Releases API；
+ * - 下载安装包优先走国内加速镜像直连满速下载，GitHub 原链做最终兜底。
+ */
 class MobileUpdater(http: OkHttpClient) {
     private val client =
         http.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .build()
 
     fun checkLatest(currentVersion: String = BuildConfig.VERSION_NAME): MobileReleaseInfo? {
         val repo = BuildConfig.REPOSITORY
+        // 1. 优先走国内免外网镜像拉取轻量化 mobile-update.json（秒回，不依赖 api.github.com）
+        val manifestOrigin = "https://github.com/$repo/releases/download/mobile-latest/mobile-update.json"
+        for (url in acceleratedUrls(manifestOrigin)) {
+            val info = runCatching { fetchManifest(url) }.getOrNull()
+            if (info != null) {
+                return if (compareVersions(info.version, currentVersion) > 0) info else null
+            }
+        }
+        // 2. 兜底回退 GitHub Releases API
+        return checkViaGithubApi(repo, currentVersion)
+    }
+
+    private fun fetchManifest(url: String): MobileReleaseInfo? {
+        val req = Request.Builder().url(url).header("User-Agent", "HongguoMobile").build()
+        val body = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.body?.string().orEmpty()
+        }
+        return parseManifestJson(body)
+    }
+
+    private fun checkViaGithubApi(repo: String, currentVersion: String): MobileReleaseInfo? {
         val apiUrl = "https://api.github.com/repos/$repo/releases?per_page=25"
         val req =
             Request.Builder()
@@ -77,12 +104,8 @@ class MobileUpdater(http: OkHttpClient) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, info.apkName.ifBlank { "hongguo-mobile-update.apk" })
         val part = File(dir, target.name + ".part")
-        val urls =
-            listOf(
-                info.apkUrl,
-                "https://ghfast.top/${info.apkUrl}",
-                "https://gh-proxy.org/${info.apkUrl}",
-            )
+        // 国内镜像优先，免外网 0 等待满速下载，原链兜底
+        val urls = acceleratedUrls(info.apkUrl)
         var lastError: IOException? = null
         for (url in urls) {
             try {
@@ -146,6 +169,35 @@ class MobileUpdater(http: OkHttpClient) {
     }
 
     companion object {
+        private val CHINA_MIRRORS = listOf(
+            "https://gh-proxy.org/",
+            "https://ghfast.top/",
+        )
+
+        internal fun acceleratedUrls(originUrl: String): List<String> {
+            val clean = originUrl.trim()
+            if (clean.isEmpty()) return emptyList()
+            if (CHINA_MIRRORS.any { clean.startsWith(it, ignoreCase = true) }) return listOf(clean)
+            return CHINA_MIRRORS.map { it + clean } + clean
+        }
+
+        internal fun parseManifestJson(raw: String): MobileReleaseInfo? {
+            val o = runCatching { JSONObject(raw.trim()) }.getOrNull() ?: return null
+            val version = o.optString("version").trim()
+            val tag = o.optString("tag").trim()
+            val apkName = o.optString("apkName").trim()
+            val apkUrl = o.optString("apkUrl").trim()
+            if (parseVersion(version) == null || tag.isEmpty() || apkUrl.isEmpty()) return null
+            return MobileReleaseInfo(
+                version = version,
+                tag = tag,
+                apkName = apkName.ifEmpty { "hongguo-mobile-$version-universal.apk" },
+                apkUrl = apkUrl,
+                sizeBytes = o.optLong("sizeBytes", 0L),
+                notes = o.optString("notes", "").take(1000),
+            )
+        }
+
         internal fun parseVersion(v: String): List<Int>? {
             val clean = v.trim().substringBefore('-')
             val parts = clean.split(".")
