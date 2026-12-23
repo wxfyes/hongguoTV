@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -995,16 +996,20 @@ private fun MobileVodHall(controller: MobileVodController) {
     }
 
     if (showConfigDialog) {
-        var urlText by remember { mutableStateOf(MobileTvBoxRuntime.store.tvBoxConfigUrl) }
+        var nameText by remember { mutableStateOf("") }
+        var urlText by remember { mutableStateOf("") }
+        var savedList by remember { mutableStateOf(MobileTvBoxRuntime.store.loadSavedConfigs()) }
+        val activeUrl = MobileTvBoxRuntime.store.tvBoxConfigUrl
         AlertDialog(
             onDismissRequest = { showConfigDialog = false },
             containerColor = MobileColors.Surface,
-            title = { Text("影视接口配置（支持饭太硬/TVBox/苹果CMS）", color = MobileColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("多影视源管理（JAR 仓 / 苹果 CMS）", color = MobileColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = urlText,
-                        onValueChange = { urlText = it },
+                        value = nameText,
+                        onValueChange = { nameText = it },
+                        label = { Text("源名称（可选）", fontSize = 12.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MobileColors.Accent,
@@ -1014,22 +1019,75 @@ private fun MobileVodHall(controller: MobileVodController) {
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = { urlText = com.hongguotv.mobile.tvbox.MobileTvBoxConfigLoader.DEFAULT_CONFIG_URL }) {
-                        Text("恢复默认（饭太硬）", color = MobileColors.Gold, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = urlText,
+                        onValueChange = { urlText = it },
+                        label = { Text("输入新源地址（TVBox 配置或 CMS 接口）", fontSize = 12.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MobileColors.Accent,
+                            unfocusedBorderColor = MobileColors.Border,
+                            focusedTextColor = MobileColors.TextPrimary,
+                            unfocusedTextColor = MobileColors.TextPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            val clean = urlText.trim()
+                            if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) {
+                                MobileTvBoxRuntime.store.addSavedConfig(nameText, clean)
+                                savedList = MobileTvBoxRuntime.store.loadSavedConfigs()
+                                showConfigDialog = false
+                                controller.updateConfigUrl(clean)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MobileColors.Accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("添加并立即切换", fontSize = 12.sp) }
+                    HorizontalDivider(color = MobileColors.Border.copy(alpha = 0.5f))
+                    Text("已保存的影视源（点击即切）：", color = MobileColors.TextSecondary, fontSize = 12.sp)
+                    LazyColumn(modifier = Modifier.height(170.dp)) {
+                        items(savedList, key = { it.second }) { (label, u) ->
+                            val selected = u == activeUrl
+                            val isBuiltin = u == com.hongguotv.mobile.tvbox.MobileTvBoxConfigLoader.DEFAULT_CONFIG_URL || u == "builtin://maccms"
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) MobileColors.AccentSoft else Color.Transparent)
+                                    .clickable {
+                                        showConfigDialog = false
+                                        controller.updateConfigUrl(u)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) MobileColors.Accent else MobileColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                    Text(u, color = MobileColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (!isBuiltin) {
+                                    IconButton(
+                                        onClick = {
+                                            MobileTvBoxRuntime.store.removeSavedConfig(u)
+                                            savedList = MobileTvBoxRuntime.store.loadSavedConfigs()
+                                        },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = MobileColors.Accent, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showConfigDialog = false
-                        controller.updateConfigUrl(urlText)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MobileColors.Accent),
-                ) { Text("确定并加载") }
-            },
-            dismissButton = { TextButton(onClick = { showConfigDialog = false }) { Text("取消", color = MobileColors.TextSecondary) } },
+            confirmButton = { TextButton(onClick = { showConfigDialog = false }) { Text("关闭", color = MobileColors.TextSecondary) } },
         )
     }
 }

@@ -100,6 +100,7 @@ class DesktopViewModel : Closeable {
     val repo = ContentRepository(playbackSession = PlaybackDeviceSession.shared)
     val imageLoader = ImageLoader(repo.http)
     val videoServer = LocalVideoServer()
+    val pythonSpider = PythonSpiderRunner(repo.http)
     val cloudClient = CloudAccountClient(repo.http)
     val timedComments = TimedComments(repo.http)
     val publicComments = PublicComments(repo.http)
@@ -1687,6 +1688,7 @@ class DesktopViewModel : Closeable {
         runCatching { saveCurrentProgress(forceCloud = false) }
         runCatching { vodController.saveProgress(force = true) }
         runCatching { liveController.close() }
+        runCatching { pythonSpider.close() }
         clearPrefetch()
         qrPollJob?.cancel()
         playJob?.cancel()

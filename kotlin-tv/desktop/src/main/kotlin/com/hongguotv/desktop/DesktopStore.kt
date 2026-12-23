@@ -256,6 +256,8 @@ class DesktopStore(
                     name = o.optString("name").ifBlank { "自定义站 ${i + 1}" },
                     api = api,
                     isCustom = true,
+                    siteType = o.optInt("siteType", 1),
+                    ext = o.optString("ext", ""),
                 )
             }
         }.getOrDefault(emptyList())
@@ -265,7 +267,14 @@ class DesktopStore(
     fun saveCustomVodSites(sites: List<MacCmsSite>) {
         val arr = JSONArray()
         sites.forEach { s ->
-            arr.put(JSONObject().put("key", s.key).put("name", s.name).put("api", s.api))
+            arr.put(
+                JSONObject()
+                    .put("key", s.key)
+                    .put("name", s.name)
+                    .put("api", s.api)
+                    .put("siteType", s.siteType)
+                    .put("ext", s.ext),
+            )
         }
         writeAtomic(vodCustomSitesFile, arr.toString(2))
     }

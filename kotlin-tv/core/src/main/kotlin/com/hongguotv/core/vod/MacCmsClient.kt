@@ -20,7 +20,13 @@ data class MacCmsSite(
     val name: String,
     val api: String,
     val isCustom: Boolean = false,
-)
+    /** 0=MacCMS XML, 1=MacCMS JSON, 3=TVBox Python(.py) 爬虫 */
+    val siteType: Int = 1,
+    val ext: String = "",
+) {
+    val isPythonSpider: Boolean
+        get() = siteType == 3 && (api.substringBefore('?').endsWith(".py", ignoreCase = true) || api.contains(".py?", ignoreCase = true))
+}
 
 /**
  * 跨平台标准 MacCMS（苹果 CMS JSON / XML）影视点播客户端：
@@ -254,14 +260,13 @@ class MacCmsClient(baseHttp: OkHttpClient) {
 
 /**
  * 桌面端通用影视源智能导入器：
- * - 若输入单个苹果 CMS 接口地址（含 /provide/vod 或 apijson.php），直接包装为单站点；
+ * - 若输入单个苹果 CMS 接口（含 /provide/vod 或 apijson.php）或单个 .py 爬虫地址，直接包装为单站点；
  * - 若输入 TVBox 单仓 / 多仓 JSON（含图片隐写壳 "**" + Base64 与 // 注释宽松 JSON），
- *   自动展开并批量提取全部桌面端可直连播放的 type=0 / type=1（MacCMS XML/JSON）站点。
+ *   自动展开并批量提取全部桌面端可用的 MacCMS（type=0/1）与 Python 爬虫（type=3, *.py）站点。
  */
 object MacCmsConfigImporter {
     private val lineCommentRegex = Regex("""(?m)^\s*//.*$""")
     private val trailingCommaRegex = Regex(""",\s*([}\]])""")
-    private val hiddenSiteKeywords = listOf("伦理", "福利", "成人", "里番", "情色", "写真", "三级", "AV", "午夜", "🔞", "吃瓜")
 
     data class ImportResult(
         val sites: List<MacCmsSite>,
@@ -277,7 +282,14 @@ object MacCmsConfigImporter {
         val ascii = VodUrlUtils.toAsciiUrl(trimmed)
         if (looksLikeDirectCmsEndpoint(ascii)) {
             val key = "custom_${ascii.hashCode().toUInt()}"
-            return ImportResult(listOf(MacCmsSite(key, fallbackName.ifBlank { "自定义影视站" }, trimmed, isCustom = true)), 0)
+            return ImportResult(listOf(MacCmsSite(key, fallbackName.ifBlank { "自定义影视站" }, trimmed, isCustom = true, siteType = 1)), 0)
+        }
+        if (looksLikePythonSpiderUrl(ascii)) {
+            val key = "py_${ascii.hashCode().toUInt()}"
+            val guessed = fallbackName.ifBlank {
+                trimmed.substringAfterLast('/').substringBefore('?').removeSuffix(".py").ifBlank { "Python 影视站" }
+            }
+            return ImportResult(listOf(MacCmsSite(key, guessed, trimmed, isCustom = true, siteType = 3)), 0)
         }
         val fastHttp = http.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -323,6 +335,11 @@ object MacCmsConfigImporter {
         return u.contains("/provide/vod") || u.contains("apijson.php") || u.contains("apixml.php")
     }
 
+    fun looksLikePythonSpiderUrl(url: String): Boolean {
+        val u = url.lowercase().substringBefore('?')
+        return (u.startsWith("http://") || u.startsWith("https://")) && u.endsWith(".py")
+    }
+
     fun decodePayload(raw: ByteArray): String {
         val text = String(raw, Charsets.UTF_8).trim()
         if (text.startsWith("{") && text.endsWith("}")) return text
@@ -360,12 +377,26 @@ object MacCmsConfigImporter {
             val type = o.optInt("type", -1)
             val apiRaw = o.optString("api").trim()
             if (name.isEmpty() || apiRaw.isEmpty()) continue
-            if (hiddenSiteKeywords.any { name.contains(it, ignoreCase = true) }) continue
             val resolvedApi = resolveRelative(baseUrl, apiRaw)
+            val extRaw = o.opt("ext")
+            val ext = when (extRaw) {
+                is JSONObject -> extRaw.toString()
+                is JSONArray -> extRaw.toString()
+                is String -> extRaw.trim()
+                else -> ""
+            }
             val isCms = (type == 0 || type == 1) && (resolvedApi.startsWith("http://", true) || resolvedApi.startsWith("https://", true))
-            if (isCms) {
-                val key = o.optString("key").trim().ifEmpty { "cms_${resolvedApi.hashCode().toUInt()}" }
-                out += MacCmsSite("imp_$key", name, resolvedApi, isCustom = true)
+            val isPy = (type == 3 || type == 4) && looksLikePythonSpiderUrl(resolvedApi)
+            if (isCms || isPy) {
+                val key = o.optString("key").trim().ifEmpty { "imp_${resolvedApi.hashCode().toUInt()}" }
+                out += MacCmsSite(
+                    key = "imp_$key",
+                    name = name,
+                    api = resolvedApi,
+                    isCustom = true,
+                    siteType = if (isPy) 3 else type,
+                    ext = ext,
+                )
             } else {
                 skipped++
             }

@@ -137,8 +137,10 @@ class LiveAndVodCoreTest {
             java.util.Base64.getEncoder().encode(rawJson.toByteArray(Charsets.UTF_8))
         val decoded = MacCmsConfigImporter.decodePayload(fakeJpeg)
         val parsed = MacCmsConfigImporter.parseConfigSites("https://example.com/tv.json", MacCmsConfigImporter.parseRelaxedJson(decoded))
-        assertEquals(listOf("最大资源", "XML站"), parsed.sites.map { it.name })
-        assertEquals(2, parsed.skippedUnsupportedCount)
+        assertEquals(listOf("最大资源", "XML站", "Python站"), parsed.sites.map { it.name })
+        assertTrue(parsed.sites[2].isPythonSpider)
+        assertEquals(1, parsed.skippedUnsupportedCount)
         assertTrue(MacCmsConfigImporter.looksLikeDirectCmsEndpoint("https://api.zuidapi.com/api.php/provide/vod/"))
+        assertTrue(MacCmsConfigImporter.looksLikePythonSpiderUrl("https://example.com/spider.py"))
     }
 }

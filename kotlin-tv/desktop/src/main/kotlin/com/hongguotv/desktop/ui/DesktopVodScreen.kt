@@ -183,7 +183,7 @@ class DesktopVodController(private val vm: DesktopViewModel) {
             res.onSuccess { imported ->
                 if (imported.sites.isEmpty()) {
                     val hint = if (imported.skippedUnsupportedCount > 0) {
-                        "该配置中的 ${imported.skippedUnsupportedCount} 个站点均为 Android JAR / Python 脚本，桌面端仅支持 MacCMS（type=0/1）站点"
+                        "该配置中的 ${imported.skippedUnsupportedCount} 个站点均为 Android 加固 JAR，桌面端支持苹果 CMS（type=0/1）与 Python（.py）站点"
                     } else {
                         "未在该链接中解析到可用影视站点"
                     }
@@ -225,6 +225,13 @@ class DesktopVodController(private val vm: DesktopViewModel) {
         }
     }
 
+    fun removeAllCustomSites() {
+        vm.store.saveCustomVodSites(emptyList())
+        rebuildSites()
+        sites.firstOrNull()?.let { switchSite(it, force = true) }
+        vm.showToast("已清空全部自定义源")
+    }
+
     fun switchSite(site: MacCmsSite, force: Boolean = false) {
         if (!force && activeSite?.key == site.key && items.isNotEmpty()) return
         activeSite = site
@@ -236,7 +243,12 @@ class DesktopVodController(private val vm: DesktopViewModel) {
         loading = true
         error = null
         loadJob = vm.scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { client.fetchHome(site) } }
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (site.isPythonSpider) vm.pythonSpider.fetchHome(site)
+                    else client.fetchHome(site)
+                }
+            }
             loading = false
             res.onSuccess { p ->
                 categories = p.categories
@@ -262,7 +274,12 @@ class DesktopVodController(private val vm: DesktopViewModel) {
         error = null
         items = emptyList()
         loadJob = vm.scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { client.fetchCategory(site, tid, 1) } }
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (site.isPythonSpider) vm.pythonSpider.fetchCategory(site, tid, 1)
+                    else client.fetchCategory(site, tid, 1)
+                }
+            }
             loading = false
             res.onSuccess { p ->
                 items = p.items
@@ -280,7 +297,12 @@ class DesktopVodController(private val vm: DesktopViewModel) {
         val nextPage = page + 1
         loading = true
         loadJob = vm.scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { client.fetchCategory(site, activeCategoryId, nextPage) } }
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (site.isPythonSpider) vm.pythonSpider.fetchCategory(site, activeCategoryId, nextPage)
+                    else client.fetchCategory(site, activeCategoryId, nextPage)
+                }
+            }
             loading = false
             res.onSuccess { p ->
                 val seen = items.map { it.id }.toHashSet()
@@ -294,7 +316,12 @@ class DesktopVodController(private val vm: DesktopViewModel) {
 
     fun aggregateSearch(keyword: String): List<VodItem> {
         rebuildSites()
-        return client.aggregateSearch(sites, keyword, maxSites = 6)
+        val cmsResults = client.aggregateSearch(sites.filterNot { it.isPythonSpider }, keyword, maxSites = 5)
+        val pyResults = mutableListOf<VodItem>()
+        for (pySite in sites.filter { it.isPythonSpider }.take(3)) {
+            runCatching { pyResults += vm.pythonSpider.searchSite(pySite, keyword, 1) }
+        }
+        return pyResults + cmsResults
     }
 
     fun openVod(item: VodItem) {
@@ -319,7 +346,8 @@ class DesktopVodController(private val vm: DesktopViewModel) {
                         ?: activeSite
                         ?: sites.firstOrNull()
                         ?: error("未找到对应影视站点")
-                    site to client.fetchDetail(site, item.id)
+                    val d = if (site.isPythonSpider) vm.pythonSpider.fetchDetail(site, item.id) else client.fetchDetail(site, item.id)
+                    site to d
                 }
             }
             detailLoading = false
@@ -397,6 +425,7 @@ class DesktopVodController(private val vm: DesktopViewModel) {
 
     private fun playEpisode(rIdx: Int, epIdx: Int) {
         val d = detail ?: return
+        val site = activeSite ?: return
         val route = d.routes.getOrNull(rIdx) ?: return
         val safeEp = epIdx.coerceIn(0, route.episodes.lastIndex)
         val ep = route.episodes[safeEp]
@@ -406,39 +435,59 @@ class DesktopVodController(private val vm: DesktopViewModel) {
         introApplied = false
         outroTriggered = false
         playError = null
-        playStatusText = "正在缓冲 ${route.flag} · ${ep.name}…"
+        playStatusText = "正在解析 ${route.flag} · ${ep.name}…"
         val ticket = playGen.incrementAndGet()
 
-        val (rawUrl, pipeHeaders) = VodUrlUtils.splitPipeHeaders(ep.url)
-        if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
-            if (!tryFallbackNextRoute()) {
-                playError = "该线路需要网页解析，请切换到带 m3u8 的直连线路"
-                playStatusText = ""
-            }
-            return
-        }
-
-        // 所有 m3u8 经本地代理做贴片广告段过滤 + 请求头透传，libvlc 无广告直出！
-        val playUrl = if (rawUrl.contains(".m3u8", true) || pipeHeaders.isNotEmpty()) {
-            vm.videoServer.mountProxyStream(
-                http = vm.repo.http,
-                url = rawUrl,
-                headers = pipeHeaders,
-                stripM3u8Ads = rawUrl.contains(".m3u8", true),
-            )
-        } else {
-            rawUrl
-        }
-        vm.claimPlayback(DesktopPlaybackOwner.VOD)
-        vm.player.play(playUrl, startPositionMs = pendingResumeMs, rate = vm.settings.playbackRate)
-
         vm.scope.launch {
-            delay(10_000L)
-            if (ticket == playGen.get() && vm.playbackOwner == DesktopPlaybackOwner.VOD && !vm.player.isPlaying && vm.player.durationMs <= 0L) {
-                activeSite?.let { VodRouteHealthCache.markFailure(it.key, route.flag) }
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (site.isPythonSpider) {
+                        vm.pythonSpider.resolvePlay(site, route.flag, ep.url)
+                    } else {
+                        val (rawUrl, pipeHeaders) = VodUrlUtils.splitPipeHeaders(ep.url)
+                        com.hongguotv.core.vod.VodPlayResult(rawUrl, pipeHeaders, needsSniff = false)
+                    }
+                }
+            }
+            if (ticket != playGen.get()) return@launch
+            resolved.onFailure { err ->
+                VodRouteHealthCache.markFailure(site.key, route.flag)
                 if (!tryFallbackNextRoute()) {
-                    playError = "该线路加载超时，请切换其他线路或站点"
+                    playError = err.message ?: "解析播放地址失败"
                     playStatusText = ""
+                }
+            }.onSuccess { playRes ->
+                val rawUrl = playRes.url
+                val headers = playRes.headers
+                if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
+                    VodRouteHealthCache.markFailure(site.key, route.flag)
+                    if (!tryFallbackNextRoute()) {
+                        playError = "该线路需要网页嗅探，请切换其他线路或站点"
+                        playStatusText = ""
+                    }
+                    return@onSuccess
+                }
+                playStatusText = "正在缓冲 ${route.flag} · ${ep.name}…"
+                val playUrl = if (rawUrl.contains(".m3u8", true) || headers.isNotEmpty()) {
+                    vm.videoServer.mountProxyStream(
+                        http = vm.repo.http,
+                        url = rawUrl,
+                        headers = headers,
+                        stripM3u8Ads = rawUrl.contains(".m3u8", true),
+                    )
+                } else {
+                    rawUrl
+                }
+                vm.claimPlayback(DesktopPlaybackOwner.VOD)
+                vm.player.play(playUrl, startPositionMs = pendingResumeMs, rate = vm.settings.playbackRate)
+
+                delay(10_000L)
+                if (ticket == playGen.get() && vm.playbackOwner == DesktopPlaybackOwner.VOD && !vm.player.isPlaying && vm.player.durationMs <= 0L) {
+                    VodRouteHealthCache.markFailure(site.key, route.flag)
+                    if (!tryFallbackNextRoute()) {
+                        playError = "该线路加载超时，请切换其他线路或站点"
+                        playStatusText = ""
+                    }
                 }
             }
         }
@@ -767,11 +816,11 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             containerColor = CinemaColors.Surface,
-            title = { Text("自定义影视源（支持单站 CMS 或 TVBox JSON 批量导入）", color = CinemaColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("自定义影视源（支持 MacCMS / Python .py / TVBox JSON）", color = CinemaColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "支持直接填苹果 CMS 接口（.../api.php/provide/vod/），或贴 TVBox 单仓/多仓 JSON 链接自动提取其中所有 type=0/1 站点。",
+                        "支持直接填苹果 CMS 接口、单个 .py 爬虫地址，或贴 TVBox 单仓/多仓 JSON 链接一键导入其中所有 CMS 与 Python (.py) 站点（.py 需本机已装 Python 3）。",
                         color = CinemaColors.TextMuted,
                         fontSize = 12.sp,
                     )
@@ -803,7 +852,12 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
                     )
                     if (customSites.isNotEmpty()) {
                         HorizontalDivider(color = CinemaColors.Border.copy(alpha = 0.5f))
-                        Text("已导入的自定义源（${customSites.size}）：", color = CinemaColors.TextSecondary, fontSize = 12.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("已导入的自定义源（${customSites.size}）：", color = CinemaColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { ctrl.removeAllCustomSites() }) {
+                                Text("一键清空", color = CinemaColors.Accent, fontSize = 11.sp)
+                            }
+                        }
                         Column(
                             modifier = Modifier.fillMaxWidth().height(150.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(6.dp),

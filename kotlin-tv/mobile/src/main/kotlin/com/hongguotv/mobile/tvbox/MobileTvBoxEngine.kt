@@ -575,6 +575,9 @@ class MobileTvBoxSiteClient(
 ) {
     fun home(site: MobileTvBoxSite, defaultJar: String): VodPage {
         if (site.type in setOf(0, 1)) return fetchMacCmsHome(site)
+        if (site.api.substringBefore('?').endsWith(".py", ignoreCase = true)) {
+            throw IOException("该站点为 Python(.py) 脚本，手机端支持 JAR 与 MacCMS 源（.py 源请在电脑桌面版使用）")
+        }
         val spider = jarLoader.getSpider(site, defaultJar)
         val root = safeJson(runCatching { spider.homeContent(false) }.getOrDefault("{}"))
         val categories = parseCategories(root.optJSONArray("class"))
@@ -798,6 +801,44 @@ class MobileVodStore(context: Context) {
             .ifEmpty { MobileTvBoxConfigLoader.DEFAULT_CONFIG_URL }
         set(v) = prefs.edit().putString("tvbox_config_url", v.trim().ifEmpty { MobileTvBoxConfigLoader.DEFAULT_CONFIG_URL }).apply()
 
+    /** 保存多个影视配置源（名称 -> URL），随时一键切换而不互相覆盖。 */
+    fun loadSavedConfigs(): List<Pair<String, String>> {
+        val builtins = listOf(
+            "饭太硬（默认主仓）" to MobileTvBoxConfigLoader.DEFAULT_CONFIG_URL,
+            "内置 8 站直连资源" to "builtin://maccms",
+        )
+        val raw = prefs.getString("vod_saved_configs", "[]").orEmpty()
+        val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+        val custom = mutableListOf<Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val u = o.optString("url").trim()
+            val n = o.optString("name").trim().ifEmpty { "自定义源 ${i + 1}" }
+            if (u.isNotEmpty() && builtins.none { it.second == u }) custom += n to u
+        }
+        return builtins + custom.distinctBy { it.second }
+    }
+
+    fun addSavedConfig(name: String, url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) return
+        val cleanName = name.trim().ifEmpty {
+            cleanUrl.substringAfter("://").substringBefore('/').ifBlank { "自定义影视源" }
+        }
+        val existing = loadSavedConfigs().drop(2).filterNot { it.second == cleanUrl }
+        val updated = (listOf(cleanName to cleanUrl) + existing).take(20)
+        val arr = JSONArray()
+        updated.forEach { (n, u) -> arr.put(JSONObject().put("name", n).put("url", u)) }
+        prefs.edit().putString("vod_saved_configs", arr.toString()).apply()
+    }
+
+    fun removeSavedConfig(url: String) {
+        val remaining = loadSavedConfigs().drop(2).filterNot { it.second == url }
+        val arr = JSONArray()
+        remaining.forEach { (n, u) -> arr.put(JSONObject().put("name", n).put("url", u)) }
+        prefs.edit().putString("vod_saved_configs", arr.toString()).apply()
+    }
+
     var selectedSiteKey: String
         get() = prefs.getString("selected_site_key", "").orEmpty()
         set(v) = prefs.edit().putString("selected_site_key", v).apply()
@@ -986,6 +1027,11 @@ object MobileTvBoxRuntime {
         val url = store.tvBoxConfigUrl
         val existing = cachedConfig
         if (!forceReload && existing != null && existing.sourceUrl == url) return existing
+        if (url == "builtin://maccms") {
+            val built = MobileTvBoxConfigLoader.fallbackMacCmsConfig()
+            cachedConfig = built
+            return built
+        }
         val loaded = runCatching { MobileTvBoxConfigLoader.fetch(http, url) }.getOrElse {
             // 若饭太硬临时不可达，无缝回退到内置 8 个实测国内直连 MacCMS 站
             MobileTvBoxConfigLoader.fallbackMacCmsConfig()
