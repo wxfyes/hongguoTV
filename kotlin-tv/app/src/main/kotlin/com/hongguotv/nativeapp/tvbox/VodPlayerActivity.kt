@@ -35,7 +35,57 @@ import com.hongguotv.nativeapp.TvStyle
 import com.hongguotv.nativeapp.VideoDecoderMode
 import com.hongguotv.nativeapp.playbackRenderers
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Request
+
+/**
+ * 进程级影视站点线路健康缓存（10 分钟 TTL）：
+ * 记录同一站点下各条线路的近期成功/失败状态与延迟，下次打开同站其他影片时
+ * 自动优先挑近期秒播的线路、把已知坏线沉底避坑，不再傻等坏线路超时！
+ */
+internal object VodRouteHealthCache {
+    private const val TTL_MS = 10 * 60 * 1000L
+    private data class Entry(val ok: Boolean, val latencyMs: Long, val at: Long)
+    private val cache = ConcurrentHashMap<String, Entry>()
+
+    private fun key(siteKey: String, flag: String) = "$siteKey::$flag"
+
+    fun markSuccess(siteKey: String, flag: String, latencyMs: Long = 300L) {
+        if (siteKey.isBlank() || flag.isBlank()) return
+        cache[key(siteKey, flag)] = Entry(true, latencyMs, System.currentTimeMillis())
+    }
+
+    fun markFailure(siteKey: String, flag: String) {
+        if (siteKey.isBlank() || flag.isBlank()) return
+        cache[key(siteKey, flag)] = Entry(false, 9999L, System.currentTimeMillis())
+    }
+
+    /** 按「近期成功(快→慢) > 未知(原顺序) > 近期失败」排序候选线路索引。 */
+    fun orderedRouteIndices(siteKey: String, routes: List<VodRoute>, preferredIndex: Int = 0): List<Int> {
+        val now = System.currentTimeMillis()
+        return routes.indices.sortedWith(
+            compareBy<Int> { idx ->
+                val e = cache[key(siteKey, routes[idx].flag)]?.takeIf { now - it.at <= TTL_MS }
+                when {
+                    e == null -> 1
+                    e.ok -> 0
+                    else -> 2
+                }
+            }.thenBy { idx ->
+                val e = cache[key(siteKey, routes[idx].flag)]?.takeIf { now - it.at <= TTL_MS }
+                if (e != null && e.ok) e.latencyMs else Long.MAX_VALUE
+            }.thenBy { idx ->
+                if (idx == preferredIndex) -1 else idx
+            },
+        )
+    }
+
+    fun clear() = cache.clear()
+}
 
 /**
  * 主流电视点播详情 + 全屏播放器 Activity：
@@ -48,6 +98,18 @@ class VodPlayerActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "hongguotv-vod-detail").apply { isDaemon = true }
+    }
+    private val racePool = Executors.newFixedThreadPool(3) { r ->
+        Thread(r, "hongguotv-vod-route-race").apply { isDaemon = true }
+    }
+    private val probeHttp by lazy {
+        TvBoxEngine.http.newBuilder()
+            .connectTimeout(2000, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .callTimeout(3200, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
     }
     private lateinit var sniffer: WebSniffer
     private var player: ExoPlayer? = null
@@ -104,6 +166,16 @@ class VodPlayerActivity : Activity() {
         if (!menuOpen && player?.isPlaying == true) progressPanel.visibility = View.GONE
     }
     private val hideSeekOverlayTask = Runnable { seekOverlay.visibility = View.GONE }
+    private val connectTimeoutTask = Runnable {
+        if (player?.playbackState != Player.STATE_READY) {
+            val route = detail?.routes?.getOrNull(selectedRouteIndex)
+            if (route != null) VodRouteHealthCache.markFailure(siteKey, route.flag)
+            if (!tryAutoNextRoute("连接超时")) {
+                showBothStatus("线路连接超时，可按↓/菜单键「切换线路」或返回换其他站点")
+                if (fullScreenMode) openMenuBar()
+            }
+        }
+    }
     private val progressTicker = object : Runnable {
         override fun run() {
             updateHudProgress()
@@ -388,17 +460,23 @@ class VodPlayerActivity : Activity() {
                         return@post
                     }
                     detailStatus.visibility = View.GONE
-                    selectedRouteIndex = history?.let { h ->
+                    val historyRouteIdx = history?.let { h ->
                         loaded.routes.indexOfFirst { it.flag == h.routeFlag }.takeIf { it >= 0 }
                     } ?: 0
+                    val orderedCandidates = VodRouteHealthCache.orderedRouteIndices(targetSite.key, loaded.routes, historyRouteIdx)
+                    selectedRouteIndex = orderedCandidates.first()
                     val eps = loaded.routes[selectedRouteIndex].episodes
                     playingEpisodeIndex = (history?.episodeIndex ?: 0).coerceIn(0, eps.lastIndex)
                     pendingSeekMs = history?.positionMs ?: 0L
                     renderRoutes()
                     renderEpisodes()
                     smallPlayerBox.requestFocus()
-                    // 进详情页自动在左上小窗直接起播（支持续播）
-                    startEpisode(playingEpisodeIndex, resume = true, enterFull = false)
+                    // 若影片有多条线路，自动并行预解析前 3 条优选线路竞速秒播，彻底告别死等坏接口！
+                    if (loaded.routes.size > 1) {
+                        startEpisodeWithRouteRace(playingEpisodeIndex, resume = true, candidateOrder = orderedCandidates)
+                    } else {
+                        startEpisode(playingEpisodeIndex, resume = true, enterFull = false)
+                    }
                 }
             } catch (e: Throwable) {
                 main.post {
@@ -543,6 +621,120 @@ class VodPlayerActivity : Activity() {
         }
     }
 
+    /**
+     * 多线路并行预解析竞速：
+     * 同时并发解析前 3 条优选线路并对直链做极速 2 秒首包探活，
+     * 谁最先吐出真正可播的地址立刻胜出起播，彻底避免卡死在失效的首条默认线路上！
+     */
+    private fun startEpisodeWithRouteRace(index: Int, resume: Boolean, candidateOrder: List<Int>) {
+        val d = detail ?: return
+        val s = site ?: return
+        val cfg = TvBoxEngine.currentConfig() ?: return
+        val raceTargets = candidateOrder.take(3).filter { idx ->
+            d.routes.getOrNull(idx)?.episodes?.isNotEmpty() == true
+        }
+        if (raceTargets.size <= 1) {
+            startEpisode(index, resume = resume, enterFull = false)
+            return
+        }
+
+        val ticket = ++playTicket
+        autoRouteFailoverCount = 0
+        releasePlayer()
+        sniffer.cancel()
+        showBothStatus("正在并行优选最快可播线路…")
+
+        val winnerChosen = AtomicBoolean(false)
+        val remaining = AtomicInteger(raceTargets.size)
+
+        raceTargets.forEach { rIdx ->
+            racePool.execute {
+                if (isDestroyed || ticket != playTicket || winnerChosen.get()) return@execute
+                val route = d.routes[rIdx]
+                val epIdx = index.coerceIn(0, route.episodes.lastIndex)
+                val ep = route.episodes[epIdx]
+                val startAt = System.currentTimeMillis()
+                val resolved = runCatching {
+                    TvBoxEngine.siteClient.play(s, cfg.spider, route.flag, ep.url, cfg.parses)
+                }.getOrNull()
+
+                val playable = if (resolved == null) {
+                    false
+                } else if (resolved.needsSniff || resolved.url.startsWith("file://", true) || resolved.url.startsWith("data:", true)) {
+                    true
+                } else {
+                    quickProbePlayable(resolved.url, resolved.headers)
+                }
+
+                if (isDestroyed || ticket != playTicket) return@execute
+                if (playable && resolved != null) {
+                    VodRouteHealthCache.markSuccess(s.key, route.flag, System.currentTimeMillis() - startAt)
+                    if (winnerChosen.compareAndSet(false, true)) {
+                        main.post {
+                            if (isDestroyed || ticket != playTicket) return@post
+                            selectedRouteIndex = rIdx
+                            playingEpisodeIndex = epIdx
+                            activeRouteIndex = rIdx
+                            activeEpisodeIndex = epIdx
+                            if (!resume) pendingSeekMs = 0L
+                            hudTitle.text = "${d.title} · ${ep.name}（${route.flag}）"
+                            fullScreenBtn.text = "全屏播放 · ${ep.name}"
+                            renderRoutes()
+                            renderEpisodes()
+                            if (resolved.needsSniff) {
+                                showBothStatus("正在嗅探「${route.flag}」视频直链…")
+                                sniffer.sniff(resolved.url, resolved.headers, timeoutMs = 8_000L) { sniffed ->
+                                    if (isDestroyed || ticket != playTicket) return@sniff
+                                    if (sniffed != null) openExoPlayer(sniffed.url, sniffed.headers)
+                                    else openExoPlayer(resolved.url, resolved.headers)
+                                }
+                            } else {
+                                openExoPlayer(resolved.url, resolved.headers)
+                            }
+                        }
+                    }
+                } else {
+                    VodRouteHealthCache.markFailure(s.key, route.flag)
+                    if (remaining.decrementAndGet() == 0 && winnerChosen.compareAndSet(false, true)) {
+                        main.post {
+                            if (isDestroyed || ticket != playTicket) return@post
+                            // 前 3 条竞速均未过初检，切到下一条未测线路或兜底常规起播
+                            val fallbackRoute = candidateOrder.drop(raceTargets.size).firstOrNull() ?: raceTargets.first()
+                            selectedRouteIndex = fallbackRoute
+                            val fbEps = d.routes[fallbackRoute].episodes
+                            playingEpisodeIndex = index.coerceIn(0, fbEps.lastIndex)
+                            renderRoutes()
+                            renderEpisodes()
+                            startEpisode(playingEpisodeIndex, resume = resume, enterFull = fullScreenMode)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun quickProbePlayable(url: String, headers: Map<String, String>): Boolean {
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return true
+        // 本地 9978 去广告代理本身通常秒回，直接放行给 ExoPlayer 或校验 200
+        return runCatching {
+            val safe = TvBoxSiteClient.sanitizeHttpHeaders(headers)
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", safe["User-Agent"] ?: safe["user-agent"] ?: Util.CHROME)
+                .apply { safe.forEach { (k, v) -> if (!k.equals("User-Agent", true)) header(k, v) } }
+                .get()
+                .build()
+            probeHttp.newCall(req).execute().use { resp ->
+                if (resp.code !in 200..299) return@use false
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html") || ct.contains("application/json")) return@use false
+                val buf = ByteArray(64)
+                val n = resp.body?.byteStream()?.read(buf) ?: -1
+                n > 0
+            }
+        }.getOrDefault(false)
+    }
+
     private fun startEpisode(index: Int, resume: Boolean, enterFull: Boolean, focusEpisode: Boolean = false) {
         val d = detail ?: return
         val s = site ?: return
@@ -587,6 +779,7 @@ class VodPlayerActivity : Activity() {
             } catch (e: Throwable) {
                 main.post {
                     if (isDestroyed || ticket != playTicket) return@post
+                    VodRouteHealthCache.markFailure(s.key, route.flag)
                     if (!tryAutoNextRoute("解析失败")) {
                         showBothStatus("解析失败：${e.message ?: "请切换线路或换站点"}")
                         if (fullScreenMode) openMenuBar()
@@ -632,7 +825,11 @@ class VodPlayerActivity : Activity() {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
                     Player.STATE_READY -> {
+                        main.removeCallbacks(connectTimeoutTask)
                         autoRouteFailoverCount = 0
+                        detail?.routes?.getOrNull(selectedRouteIndex)?.let { r ->
+                            VodRouteHealthCache.markSuccess(siteKey, r.flag)
+                        }
                         hideBothStatus()
                         if (pendingSeekMs > 3_000L && exo.duration > 10_000L && pendingSeekMs < exo.duration - 5_000L) {
                             exo.seekTo(pendingSeekMs)
@@ -658,6 +855,10 @@ class VodPlayerActivity : Activity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                main.removeCallbacks(connectTimeoutTask)
+                detail?.routes?.getOrNull(selectedRouteIndex)?.let { r ->
+                    VodRouteHealthCache.markFailure(siteKey, r.flag)
+                }
                 if (tryAutoNextRoute("播放失败(${error.errorCodeName})")) return
                 val causeBrief = error.cause?.let { c ->
                     val name = c.javaClass.simpleName
@@ -687,6 +888,8 @@ class VodPlayerActivity : Activity() {
         exo.setMediaItem(mediaItemBuilder.build())
         exo.prepare()
         exo.playWhenReady = true
+        main.removeCallbacks(connectTimeoutTask)
+        main.postDelayed(connectTimeoutTask, 6_500L)
         main.removeCallbacks(progressTicker)
         main.post(progressTicker)
     }
@@ -911,6 +1114,7 @@ class VodPlayerActivity : Activity() {
     }
 
     private fun releasePlayer() {
+        main.removeCallbacks(connectTimeoutTask)
         player?.release()
         player = null
         playerView.player = null
@@ -920,6 +1124,7 @@ class VodPlayerActivity : Activity() {
         super.onStop()
         saveProgress()
         sniffer.cancel()
+        main.removeCallbacks(connectTimeoutTask)
         main.removeCallbacks(progressTicker)
         main.removeCallbacks(hideProgressTask)
         main.removeCallbacks(hideSeekOverlayTask)
@@ -931,6 +1136,7 @@ class VodPlayerActivity : Activity() {
         main.removeCallbacksAndMessages(null)
         releasePlayer()
         worker.shutdownNow()
+        racePool.shutdownNow()
         super.onDestroy()
     }
 

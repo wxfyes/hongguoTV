@@ -33,6 +33,7 @@ import com.hongguotv.core.*
 import com.hongguotv.nativeapp.live.LiveHubScreen
 import com.hongguotv.nativeapp.tvbox.TvBoxEngine
 import com.hongguotv.nativeapp.tvbox.VodScreen
+import com.hongguotv.nativeapp.tvbox.VodStore
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
@@ -846,7 +847,8 @@ class MainActivity : Activity() {
             }
         ) {
             if (!isDestroyed && !startupApplied) {
-                tab = library.initialTab()
+                val customTab = VodStore(this).customStartupTab
+                tab = if (customTab in setOf(10, 11)) customTab else library.initialTab()
                 startupApplied = true
             }
             if (!isDestroyed && foreground) {
@@ -1206,7 +1208,11 @@ class MainActivity : Activity() {
         invalidatePage()
         screen = "catalog"
         releaseCatalogViews()
-        val shell = catalogShell?.takeIf { it.parent === root } ?: CatalogShell(this, phone = { anchor -> phoneConsole.show(anchor) }) { next -> switchTab(next) }.also {
+        val shell = catalogShell?.takeIf { it.parent === root } ?: CatalogShell(
+            this,
+            phone = { anchor -> phoneConsole.show(anchor) },
+            topDestinations = VodStore(this).topNavTabs(),
+        ) { next -> switchTab(next) }.also {
             root.removeAllViews()
             root.setBackgroundColor(TvStyle.background)
             root.addView(it, FrameLayout.LayoutParams(-1, -1))
@@ -2611,6 +2617,25 @@ class MainActivity : Activity() {
                         }, selected = InterfaceScale.percentages.indexOf(percent))
                     }
                     scale.tag = "interface-scale"
+                    val vodStore = VodStore(this)
+                    val navPresets = listOf("默认（短剧优先）", "影视 · 直播置顶（最上方）", "直播 · 影视置顶（最上方）")
+                    lateinit var navOrderBtn: TextView
+                    navOrderBtn = setting("左侧栏排序  ·  ${navPresets[vodStore.navOrderPreset]}") {
+                        tvTools.choose("左侧栏排序", navPresets, navOrderBtn, { choice ->
+                            vodStore.navOrderPreset = choice
+                            catalogShell = null
+                            showCatalog()
+                        }, selected = vodStore.navOrderPreset)
+                    }
+                    val customStarts = listOf(-1 to "跟随下方启动页", 10 to "打开直进影视", 11 to "打开直进直播")
+                    val curStartIdx = customStarts.indexOfFirst { it.first == vodStore.customStartupTab }.coerceAtLeast(0)
+                    lateinit var customStartBtn: TextView
+                    customStartBtn = setting("启动优先页  ·  ${customStarts[curStartIdx].second}") {
+                        tvTools.choose("启动优先页", customStarts.map { it.second }, customStartBtn, { choice ->
+                            vodStore.customStartupTab = customStarts[choice].first
+                            customStartBtn.text = "启动优先页  ·  ${customStarts[choice].second}"
+                        }, selected = customStarts.indexOfFirst { it.first == vodStore.customStartupTab }.coerceAtLeast(0))
+                    }
                     val labels = listOf("首页", "找剧", "排行榜", "收藏", "观看历史", "账户预约", "设置", "搜索", "随心看")
                     lateinit var startup: TextView
                     startup = setting("启动页面  ·  ${labels[library.startupPage]}") {

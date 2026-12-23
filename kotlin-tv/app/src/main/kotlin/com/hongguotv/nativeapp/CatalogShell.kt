@@ -15,11 +15,24 @@ import android.widget.TextView
 internal interface HandlesHorizontalKeys
 
 /** Fixed navigation rail. Content geometry never changes when the rail gains focus. */
-internal class CatalogShell(context: Context, private val phone: (View) -> Unit = {}, private val navigate: (Int) -> Unit) : LinearLayout(context) {
+internal class CatalogShell(
+    context: Context,
+    private val phone: (View) -> Unit = {},
+    topDestinations: List<Int> = emptyList(),
+    private val navigate: (Int) -> Unit,
+) : LinearLayout(context) {
     val body = LinearLayout(context).apply { orientation = VERTICAL }
     private val rail = LinearLayout(context).apply { orientation = VERTICAL }
     private lateinit var railScroll: ScrollView
-    private val destinations = listOf(0 to "首页", 8 to "随心看", 1 to "找剧", 7 to "搜索", 2 to "排行榜", 3 to "我的", 10 to "影视", 11 to "直播", 9 to "扫码", 6 to "设置")
+    private val destinations: List<Pair<Int, String>> = run {
+        val base = listOf(0 to "首页", 8 to "随心看", 1 to "找剧", 7 to "搜索", 2 to "排行榜", 3 to "我的", 10 to "影视", 11 to "直播", 9 to "扫码", 6 to "设置")
+        if (topDestinations.isEmpty()) base
+        else {
+            val top = topDestinations.mapNotNull { id -> base.firstOrNull { it.first == id } }
+            val rest = base.filterNot { item -> top.any { it.first == item.first } }
+            top + rest
+        }
+    }
     private val buttons = mutableListOf<TextView>()
     private var remembered: View? = null
     private var selectedDestination = 0

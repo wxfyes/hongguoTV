@@ -73,6 +73,7 @@ internal class LiveHubScreen(
     private var previewPlayer: ExoPlayer? = null
     private var fullScreenMode = false
     private var drawerGroupIndex = 0
+    private var drawerOpening = false
 
     val isFullScreen: Boolean get() = fullScreenMode
 
@@ -180,6 +181,8 @@ internal class LiveHubScreen(
     }
     private val drawerGroups = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val drawerChannels = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private lateinit var drawerGroupScroll: ScrollView
+    private lateinit var drawerChannelScroll: ScrollView
 
     private val previewTimeoutTask = Runnable { tryNextPreviewStream("连接超时") }
     private val hideHudTask = Runnable { hudBox.visibility = View.GONE }
@@ -305,18 +308,18 @@ internal class LiveHubScreen(
             },
         )
 
-        val gScroll = ScrollView(activity).apply {
+        drawerGroupScroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
             isFocusable = false
             addView(drawerGroups)
         }
-        val cScroll = ScrollView(activity).apply {
+        drawerChannelScroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
             isFocusable = false
             addView(drawerChannels)
         }
-        drawer.addView(gScroll, LinearLayout.LayoutParams(dp(140), -1).apply { rightMargin = dp(10) })
-        drawer.addView(cScroll, LinearLayout.LayoutParams(dp(310), -1))
+        drawer.addView(drawerGroupScroll, LinearLayout.LayoutParams(dp(140), -1).apply { rightMargin = dp(10) })
+        drawer.addView(drawerChannelScroll, LinearLayout.LayoutParams(dp(310), -1))
         fullOverlayLayer.addView(drawer, LayoutParams(-2, -1, Gravity.START))
         addView(fullOverlayLayer, LayoutParams(-1, -1))
     }
@@ -737,14 +740,28 @@ internal class LiveHubScreen(
 
     private fun openDrawer() {
         if (groups.isEmpty()) return
-        drawerGroupIndex = playingGroupIndex
-        drawer.visibility = View.VISIBLE
+        // 打开抽屉瞬间屏蔽左侧第 0 项被系统自动聚焦导致的分组回跳，稳稳停在当前正在观看的分组与频道！
+        drawerOpening = true
+        drawerGroupIndex = playingGroupIndex.coerceIn(0, groups.lastIndex)
         renderDrawerGroups()
         renderDrawerChannels(focusCurrent = true)
+        drawer.visibility = View.VISIBLE
+        drawer.post {
+            drawerGroups.getChildAt(drawerGroupIndex)?.let { gView ->
+                drawerGroupScroll.smoothScrollTo(0, (gView.top - dp(60)).coerceAtLeast(0))
+            }
+            val targetChannel = drawerChannels.getChildAt(playingChannelIndex) ?: drawerChannels.getChildAt(0)
+            targetChannel?.let { chView ->
+                drawerChannelScroll.smoothScrollTo(0, (chView.top - dp(80)).coerceAtLeast(0))
+                chView.requestFocus()
+            }
+            drawer.postDelayed({ drawerOpening = false }, 120L)
+        }
         startGroupPrecheck(drawerGroupIndex)
     }
 
     private fun closeDrawer() {
+        drawerOpening = false
         drawer.visibility = View.GONE
     }
 
@@ -761,7 +778,7 @@ internal class LiveHubScreen(
                 setPadding(dp(10), dp(9), dp(10), dp(9))
                 paintDrawerGroup(this, focused = false, active = idx == drawerGroupIndex)
                 setOnFocusChangeListener { _, focused ->
-                    if (focused && drawerGroupIndex != idx) {
+                    if (focused && !drawerOpening && drawerGroupIndex != idx) {
                         drawerGroupIndex = idx
                         updateDrawerGroupVisuals()
                         renderDrawerChannels(focusCurrent = false)
@@ -771,6 +788,7 @@ internal class LiveHubScreen(
                     }
                 }
                 setOnClickListener {
+                    drawerOpening = false
                     if (drawerGroupIndex != idx) {
                         drawerGroupIndex = idx
                         updateDrawerGroupVisuals()

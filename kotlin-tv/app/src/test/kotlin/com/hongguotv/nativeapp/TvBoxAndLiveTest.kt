@@ -12,6 +12,9 @@ import com.hongguotv.nativeapp.live.StreamHealth
 import com.hongguotv.nativeapp.tvbox.TvBoxConfigLoader
 import com.hongguotv.nativeapp.tvbox.TvBoxLocalProxy
 import com.hongguotv.nativeapp.tvbox.TvBoxSiteClient
+import com.hongguotv.nativeapp.tvbox.VodEpisode
+import com.hongguotv.nativeapp.tvbox.VodRoute
+import com.hongguotv.nativeapp.tvbox.VodRouteHealthCache
 import com.hongguotv.nativeapp.tvbox.VodSuggestApi
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -256,5 +259,18 @@ class TvBoxAndLiveTest {
         assertEquals(listOf("斗破苍穹", "斗破苍穹年番"), youkuWords)
         val iqiyiWords = VodSuggestApi.parseIqiyiJson("""{"code":"A00000","data":[{"name":"斗破苍穹"},{"name":"斗破苍穹之大主宰"}]}""")
         assertEquals(listOf("斗破苍穹", "斗破苍穹之大主宰"), iqiyiWords)
+
+        // 验证影视站点线路健康优选排序：近期秒播线路置顶、近期失败坏线沉底
+        VodRouteHealthCache.clear()
+        val routes = listOf(
+            VodRoute("播放", listOf(VodEpisode("1", "u1"))),
+            VodRoute("bf", listOf(VodEpisode("1", "u2"))),
+            VodRoute("ff", listOf(VodEpisode("1", "u3"))),
+            VodRoute("lz", listOf(VodEpisode("1", "u4"))),
+        )
+        VodRouteHealthCache.markFailure("rebo", "播放")
+        VodRouteHealthCache.markSuccess("rebo", "ff", latencyMs = 220L)
+        VodRouteHealthCache.markSuccess("rebo", "bf", latencyMs = 580L)
+        assertEquals(listOf(2, 1, 3, 0), VodRouteHealthCache.orderedRouteIndices("rebo", routes))
     }
 }

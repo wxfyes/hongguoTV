@@ -84,6 +84,26 @@ internal class VodStore(context: Context) {
             prefs.edit().putBoolean("show_live_nav", value).apply()
         }
 
+    /** 0=默认（短剧优先），1=影视/直播置顶，2=直播/影视置顶 */
+    var navOrderPreset: Int
+        get() = prefs.getInt("nav_order_preset", 0).coerceIn(0, 2)
+        set(value) {
+            prefs.edit().putInt("nav_order_preset", value.coerceIn(0, 2)).apply()
+        }
+
+    fun topNavTabs(): List<Int> = when (navOrderPreset) {
+        1 -> listOf(10, 11)
+        2 -> listOf(11, 10)
+        else -> emptyList()
+    }
+
+    /** -1=跟随默认启动页，10=打开直进影视，11=打开直进直播 */
+    var customStartupTab: Int
+        get() = prefs.getInt("custom_startup_tab", -1)
+        set(value) {
+            prefs.edit().putInt("custom_startup_tab", value).apply()
+        }
+
     // ==================== 观看历史 ====================
 
     fun loadHistory(): List<VodHistoryEntry> {
