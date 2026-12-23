@@ -4,6 +4,7 @@ package com.hongguotv.nativeapp.live
 import com.hongguotv.nativeapp.tvbox.TvBoxConfigLoader
 import com.hongguotv.nativeapp.tvbox.TvBoxLiveSource
 import java.io.IOException
+import java.net.URI
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -113,15 +114,23 @@ internal object LiveHealthCache {
     }
 
     /**
-     * 严格探测单条流（1.8 秒极速超时，只读最多 512 字节）：
+     * 严格探测单条流（含 m3u8 二级穿透 + 首个 TS 切片真实可读校验）：
      * - 拒绝 text/html / application/json 等伪 200 报错页；
-     * - m3u8 列表需包含有效播放项（#EXTINF / #EXT-X-STREAM-INF / 媒体行）；
+     * - 遇到 Master m3u8（#EXT-X-STREAM-INF）必须递归验证二级流真实可达，彻底淘汰「套娃死链」；
+     * - 遇到 Media m3u8（#EXTINF）顺手验证首条 TS 切片真能吐出视频数据（200/206 非 HTML）；
      * - 二进制直播流（TS/FLV/MP4）需读出实际字节数据。
      */
     fun probeOne(client: OkHttpClient, stream: LiveStream): Boolean {
         get(stream.url)?.let { return it.status == StreamHealth.ALIVE }
         val start = System.currentTimeMillis()
-        val ok = runCatching {
+        val ok = probeInternal(client, stream, depth = 0)
+        put(stream.url, ok, System.currentTimeMillis() - start)
+        return ok
+    }
+
+    private fun probeInternal(client: OkHttpClient, stream: LiveStream, depth: Int): Boolean {
+        if (depth > 2) return false
+        return runCatching {
             val req = Request.Builder()
                 .url(stream.url)
                 .header("User-Agent", stream.headers["User-Agent"] ?: stream.headers["user-agent"] ?: TvBoxConfigLoader.TVBOX_UA)
@@ -136,21 +145,71 @@ internal object LiveHealthCache {
                 if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("text/xml")) {
                     return@use false
                 }
+                val finalUrl = resp.request.url.toString()
+                val looksM3u8 = ct.contains("mpegurl") || finalUrl.contains(".m3u8", true) || stream.url.contains(".m3u8", true)
                 val input = resp.body?.byteStream() ?: return@use false
-                val buf = ByteArray(512)
+                val maxRead = if (looksM3u8) 4096 else 512
+                val buf = ByteArray(maxRead)
                 var total = 0
                 while (total < buf.size) {
                     val n = input.read(buf, total, buf.size - total)
                     if (n <= 0) break
                     total += n
-                    if (total >= 128) break
+                    if (!looksM3u8 && total >= 128) break
                 }
                 if (total <= 0) return@use false
-                isValidMediaPrefix(buf, total, ct, stream.url)
+                if (!isValidMediaPrefix(buf, total, ct, finalUrl)) return@use false
+
+                val textHead = String(buf, 0, total, Charsets.ISO_8859_1).trimStart()
+                if (textHead.startsWith("#EXTM3U", ignoreCase = true)) {
+                    val nextEntry = extractFirstM3u8Entry(textHead, finalUrl) ?: return@use false
+                    val nextStream = LiveStream(nextEntry, stream.headers)
+                    return@use if (textHead.contains("#EXT-X-STREAM-INF", ignoreCase = true) || nextEntry.contains(".m3u8", true)) {
+                        // 套娃主清单：必须递归穿透验证子 m3u8 真活！
+                        probeInternal(client, nextStream, depth + 1)
+                    } else {
+                        // 媒体切片清单：穿透验证首条 TS 切片真能吐出视频字节！
+                        probeSegmentHead(client, nextStream)
+                    }
+                }
+                true
             }
         }.getOrDefault(false)
-        put(stream.url, ok, System.currentTimeMillis() - start)
-        return ok
+    }
+
+    private fun probeSegmentHead(client: OkHttpClient, segment: LiveStream): Boolean {
+        return runCatching {
+            val req = Request.Builder()
+                .url(segment.url)
+                .header("User-Agent", segment.headers["User-Agent"] ?: segment.headers["user-agent"] ?: TvBoxConfigLoader.TVBOX_UA)
+                .apply {
+                    segment.headers.forEach { (k, v) -> if (!k.equals("User-Agent", true)) header(k, v) }
+                }
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code !in 200..299) return@use false
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html") || ct.contains("application/json")) return@use false
+                val buf = ByteArray(64)
+                val n = resp.body?.byteStream()?.read(buf) ?: -1
+                if (n <= 0) return@use false
+                val s = String(buf, 0, n, Charsets.ISO_8859_1).trimStart().lowercase()
+                !s.startsWith("<html") && !s.startsWith("<!doctype")
+            }
+        }.getOrDefault(false)
+    }
+
+    internal fun extractFirstM3u8Entry(m3u8Text: String, baseUrl: String): String? {
+        for (rawLine in m3u8Text.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            return runCatching {
+                if (line.startsWith("http://", true) || line.startsWith("https://", true)) line
+                else URI(baseUrl).resolve(line).toString()
+            }.getOrNull()
+        }
+        return null
     }
 
     internal fun isValidMediaPrefix(buf: ByteArray, length: Int, contentType: String, url: String): Boolean {

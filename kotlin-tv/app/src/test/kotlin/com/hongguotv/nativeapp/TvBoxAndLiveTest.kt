@@ -1,5 +1,6 @@
 package com.hongguotv.nativeapp
 
+import com.github.catvod.Proxy
 import com.hongguotv.nativeapp.live.LiveChannel
 import com.hongguotv.nativeapp.live.LiveEpgService
 import com.hongguotv.nativeapp.live.LiveGroup
@@ -9,6 +10,7 @@ import com.hongguotv.nativeapp.live.LiveStream
 import com.hongguotv.nativeapp.live.StreamHealth
 import com.hongguotv.nativeapp.tvbox.TvBoxConfigLoader
 import com.hongguotv.nativeapp.tvbox.TvBoxSiteClient
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -175,5 +177,34 @@ class TvBoxAndLiveTest {
         assertEquals("新闻30分", nowNext?.current?.title)
         assertEquals("今日说法", nowNext?.next?.title)
         assertEquals("CCTV1", LiveEpgService.epgQueryName("CCTV-1 综合"))
+
+        // 验证 m3u8 二级穿透 URL 相对/绝对路径解析
+        val masterM3u = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\nhttps://168.sryze.cc/163189/cctv1\n"
+        assertEquals(
+            "https://168.sryze.cc/163189/cctv1",
+            LiveHealthCache.extractFirstM3u8Entry(masterM3u, "http://cdn5.163189.xyz/163189/cctv1"),
+        )
+        val mediaM3u = "#EXTM3U\n#EXTINF:5,\nlive_1_1.ts?key=ok\n"
+        assertEquals(
+            "http://61.136.172.236:9901/tsfile/live/live_1_1.ts?key=ok",
+            LiveHealthCache.extractFirstM3u8Entry(mediaM3u, "http://61.136.172.236:9901/tsfile/live/0001_1.m3u8"),
+        )
+
+        // 验证影视数组 URL / proxy:// / 管道请求头解析
+        val arrUrl = JSONArray(listOf("超清", "https://cdn.example.com/1080.m3u8", "高清", "https://cdn.example.com/720.m3u8"))
+        assertEquals("https://cdn.example.com/1080.m3u8", TvBoxSiteClient.extractPlayUrl(arrUrl))
+        assertEquals("https://cdn.example.com/1080.m3u8", TvBoxSiteClient.extractPlayUrl(arrUrl.toString()))
+        assertEquals("", TvBoxSiteClient.extractPlayUrl("null"))
+
+        val (cleanUrl, pipeHeaders) = TvBoxSiteClient.splitPipeHeaders("https://v.example.com/a.m3u8|Referer=https://ref.com&User-Agent=MyUA")
+        assertEquals("https://v.example.com/a.m3u8", cleanUrl)
+        assertEquals("https://ref.com", pipeHeaders["Referer"])
+        assertEquals("MyUA", pipeHeaders["User-Agent"])
+
+        Proxy.set(18888)
+        assertEquals(
+            "http://127.0.0.1:18888/proxy?do=rebo&id=1",
+            TvBoxSiteClient.rewriteProxyUrlIfNeeded("proxy://do=rebo&id=1"),
+        )
     }
 }

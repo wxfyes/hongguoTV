@@ -23,7 +23,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -67,6 +67,7 @@ class VodPlayerActivity : Activity() {
     private var fullScreenMode = false
     private var menuOpen = false
     private var playTicket = 0
+    private var autoRouteFailoverCount = 0
 
     // 唯一固定挂载的播放器容器（小窗 <-> 全屏仅调整坐标与宽高，永不 detach 破坏 Android 6.0 Surface）
     private lateinit var playerSurfaceHost: FrameLayout
@@ -414,6 +415,7 @@ class VodPlayerActivity : Activity() {
                     saveProgress()
                     pendingSeekMs = player?.currentPosition ?: pendingSeekMs
                     selectedRouteIndex = idx
+                    autoRouteFailoverCount = 0
                     val eps = routes[idx].episodes
                     playingEpisodeIndex = playingEpisodeIndex.coerceIn(0, eps.lastIndex)
                     renderRoutes(focusSelected = !fullScreenMode)
@@ -444,6 +446,7 @@ class VodPlayerActivity : Activity() {
                     enterFullScreen()
                 } else {
                     pendingSeekMs = 0L
+                    autoRouteFailoverCount = 0
                     startEpisode(idx, resume = false, enterFull = false, focusEpisode = true)
                 }
             }
@@ -578,21 +581,36 @@ class VodPlayerActivity : Activity() {
             } catch (e: Throwable) {
                 main.post {
                     if (isDestroyed || ticket != playTicket) return@post
-                    showBothStatus("解析失败：${e.message ?: "请切换线路或换站点"}")
-                    if (fullScreenMode) openMenuBar()
+                    if (!tryAutoNextRoute("解析失败")) {
+                        showBothStatus("解析失败：${e.message ?: "请切换线路或换站点"}")
+                        if (fullScreenMode) openMenuBar()
+                    }
                 }
             }
         }
     }
 
+    private fun tryAutoNextRoute(reason: String): Boolean {
+        val routes = detail?.routes.orEmpty()
+        val maxFailover = minOf(routes.size - 1, 3)
+        if (maxFailover <= 0 || autoRouteFailoverCount >= maxFailover) return false
+        autoRouteFailoverCount++
+        val failedFlag = routes.getOrNull(selectedRouteIndex)?.flag.orEmpty()
+        selectedRouteIndex = (selectedRouteIndex + 1) % routes.size
+        val nextRoute = routes[selectedRouteIndex]
+        playingEpisodeIndex = playingEpisodeIndex.coerceIn(0, nextRoute.episodes.lastIndex)
+        renderRoutes()
+        renderEpisodes()
+        showBothStatus("线路「$failedFlag」$reason，正在自动切换「${nextRoute.flag}」…")
+        startEpisode(playingEpisodeIndex, resume = true, enterFull = fullScreenMode)
+        return true
+    }
+
     private fun openExoPlayer(url: String, headers: Map<String, String>) {
         releasePlayer()
         val ua = headers["User-Agent"] ?: headers["user-agent"] ?: Util.CHROME
-        val httpFactory = DefaultHttpDataSource.Factory()
+        val httpFactory = OkHttpDataSource.Factory(TvBoxEngine.http)
             .setUserAgent(ua)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(20_000)
-            .setAllowCrossProtocolRedirects(true)
             .apply {
                 if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
             }
@@ -604,6 +622,7 @@ class VodPlayerActivity : Activity() {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
                     Player.STATE_READY -> {
+                        autoRouteFailoverCount = 0
                         hideBothStatus()
                         if (pendingSeekMs > 3_000L && exo.duration > 10_000L && pendingSeekMs < exo.duration - 5_000L) {
                             exo.seekTo(pendingSeekMs)
@@ -629,6 +648,7 @@ class VodPlayerActivity : Activity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (tryAutoNextRoute("播放失败(${error.errorCodeName})")) return
                 val hint = if (decoderMode == VideoDecoderMode.AUTOMATIC) {
                     "播放错误（${error.errorCodeName}），可按↓/菜单键切换「软/硬解」或「切换线路」"
                 } else {

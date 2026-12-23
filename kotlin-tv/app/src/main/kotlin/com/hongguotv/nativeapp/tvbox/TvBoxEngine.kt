@@ -57,13 +57,15 @@ internal object TvBoxEngine {
         synchronized(lock) {
             if (initialized) return
             val app = context.applicationContext
-            http = OkHttpClient.Builder()
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .build()
+            TvBoxTlsCompat.installHttpsUrlConnectionDefaults()
+            http = TvBoxTlsCompat.applyTo(
+                OkHttpClient.Builder()
+                    .connectTimeout(12, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .writeTimeout(15, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true),
+            ).build()
             store = VodStore(app)
             jarLoader = TvBoxJarLoader(app, http)
             siteClient = TvBoxSiteClient(http, jarLoader)

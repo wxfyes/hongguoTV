@@ -21,7 +21,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -198,11 +198,8 @@ class LivePlayerActivity : Activity() {
         main.postDelayed(timeoutTask, 5_500L)
 
         val ua = stream.headers["User-Agent"] ?: stream.headers["user-agent"] ?: Util.CHROME
-        val httpFactory = DefaultHttpDataSource.Factory()
+        val httpFactory = OkHttpDataSource.Factory(TvBoxEngine.http)
             .setUserAgent(ua)
-            .setConnectTimeoutMs(4_000)
-            .setReadTimeoutMs(6_000)
-            .setAllowCrossProtocolRedirects(true)
             .apply {
                 if (stream.headers.isNotEmpty()) setDefaultRequestProperties(stream.headers)
             }

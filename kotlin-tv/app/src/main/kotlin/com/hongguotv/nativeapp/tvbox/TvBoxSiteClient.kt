@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp.tvbox
 
+import com.github.catvod.Proxy
 import com.github.catvod.utils.Util
 import java.io.IOException
 import java.net.URLEncoder
@@ -77,22 +78,18 @@ internal class TvBoxSiteClient(
         val spider = jarLoader.getSpider(site, defaultJar)
         val raw = spider.playerContent(flag, id, emptyList())
         val root = safeJson(raw)
-        var url = root.optString("url").trim()
-        // 部分爬虫返回 url 数组（如 ["画质1", "url1", "画质2", "url2"]）
-        if (url.isEmpty()) {
-            val arr = root.optJSONArray("url")
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val candidate = arr.optString(i).trim()
-                    if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
-                        url = candidate
-                        break
-                    }
-                }
-            }
+        var rawUrl = extractPlayUrl(root.opt("url"))
+        if (rawUrl.isEmpty() && (id.startsWith("http://", true) || id.startsWith("https://", true))) {
+            rawUrl = id.trim()
         }
-        if (url.isEmpty()) throw IOException("该线路暂无可用播放地址，请尝试切换其他线路或站点")
-        val headers = parseHeaders(root.opt("header"))
+        if (rawUrl.isEmpty()) throw IOException("该线路暂无可用播放地址，请尝试切换其他线路或站点")
+
+        val mergedHeaders = LinkedHashMap<String, String>()
+        mergedHeaders.putAll(parseHeaders(root.opt("header")))
+        val (urlWithoutPipe, pipeHeaders) = splitPipeHeaders(rawUrl)
+        mergedHeaders.putAll(pipeHeaders)
+        val url = rewriteProxyUrlIfNeeded(urlWithoutPipe)
+
         val parseFlag = root.optInt("parse", 0)
         val jxFlag = root.optInt("jx", 0)
         // 若接口要求官方 JSON 解析（jx=1）且配置里有 type=1 解析站，尝试直调解析接口
@@ -106,7 +103,7 @@ internal class TvBoxSiteClient(
             }
         }
         val needsSniff = parseFlag == 1 && !Util.isVideoFormat(url) && !url.contains("127.0.0.1")
-        return VodPlayResult(url = url, headers = headers, needsSniff = needsSniff)
+        return VodPlayResult(url = url, headers = mergedHeaders, needsSniff = needsSniff)
     }
 
     private fun resolveJsonParse(parseBase: String, targetUrl: String): VodPlayResult? {
@@ -238,6 +235,55 @@ internal class TvBoxSiteClient(
         parseRoutes(playFrom, playUrl)
 
     companion object {
+        internal fun extractPlayUrl(rawValue: Any?): String {
+            if (rawValue == null || rawValue === JSONObject.NULL) return ""
+            if (rawValue is JSONArray) {
+                for (i in 0 until rawValue.length()) {
+                    val item = rawValue.optString(i).trim()
+                    if (isPlayableScheme(item)) return item
+                }
+                return ""
+            }
+            val text = rawValue.toString().trim()
+            if (text.isEmpty() || text.equals("null", ignoreCase = true)) return ""
+            // 兜底：部分爬虫把数组序列化成 JSON 字符串
+            if (text.startsWith("[") && text.endsWith("]")) {
+                val arr = runCatching { JSONArray(text) }.getOrNull()
+                if (arr != null) return extractPlayUrl(arr)
+            }
+            return text
+        }
+
+        private fun isPlayableScheme(url: String): Boolean =
+            url.startsWith("http://", true) ||
+                url.startsWith("https://", true) ||
+                url.startsWith("rtmp://", true) ||
+                url.startsWith("rtsp://", true) ||
+                url.startsWith("proxy://", true)
+
+        internal fun rewriteProxyUrlIfNeeded(url: String): String {
+            if (!url.startsWith("proxy://", ignoreCase = true)) return url
+            val query = url.substring("proxy://".length).trimStart('?', '/')
+            val base = Proxy.getUrl(true)
+            return if (query.isEmpty()) base else "$base?$query"
+        }
+
+        internal fun splitPipeHeaders(rawUrl: String): Pair<String, Map<String, String>> {
+            val pipe = rawUrl.indexOf('|')
+            if (pipe <= 0) return rawUrl to emptyMap()
+            val cleanUrl = rawUrl.substring(0, pipe).trim()
+            val headers = LinkedHashMap<String, String>()
+            rawUrl.substring(pipe + 1).split('&').forEach { pair ->
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val k = pair.substring(0, eq).trim()
+                    val v = pair.substring(eq + 1).trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) headers[k] = v
+                }
+            }
+            return cleanUrl to headers
+        }
+
         internal fun parseRoutes(playFrom: String, playUrl: String): List<VodRoute> {
             if (playUrl.isBlank()) return emptyList()
             val flags = playFrom.split("$$$").map { it.trim() }
