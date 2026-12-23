@@ -73,10 +73,11 @@ class LivePlayerActivity : Activity() {
         }
         groupIndex = intent.getIntExtra("groupIndex", 0).coerceIn(0, groups.lastIndex)
         channelIndex = intent.getIntExtra("channelIndex", 0).coerceIn(0, groups[groupIndex].channels.lastIndex)
+        streamIndex = intent.getIntExtra("streamIndex", 0).coerceIn(0, groups[groupIndex].channels[channelIndex].streams.lastIndex)
         drawerGroupIndex = groupIndex
 
         buildUi()
-        playCurrent(resetFailover = true)
+        playCurrent(resetFailover = false)
     }
 
     private fun buildUi() {
@@ -158,22 +159,26 @@ class LivePlayerActivity : Activity() {
             streamIndex = 0
             autoFailoverCount = 0
         }
-        val stream = ch.streams.getOrNull(streamIndex) ?: ch.streams.first()
+        val ordered = LiveHealthCache.orderedStreams(ch.streams)
+        val stream = ordered.getOrNull(streamIndex) ?: ordered.first()
         TvBoxEngine.store.lastLiveGroup = group.name
         TvBoxEngine.store.lastLiveChannel = ch.name
+        LiveSessionHolder.lastGroupIndex = groupIndex
+        LiveSessionHolder.lastChannelIndex = channelIndex
+        LiveSessionHolder.lastStreamIndex = streamIndex
 
-        showHud("${channelIndex + 1}. ${ch.name}", "${group.name} · 线路 ${streamIndex + 1}/${ch.streams.size}  |  ↑↓换台  ←→切源  确认键选台")
+        showHud("${channelIndex + 1}. ${ch.name}", "${group.name} · 线路 ${streamIndex + 1}/${ch.streams.size}  |  ↑↓换台  ←→切源  确认键节目单")
         showStatus("正在连接 ${ch.name}（线路 ${streamIndex + 1}/${ch.streams.size}）…")
 
         releasePlayer()
         main.removeCallbacks(timeoutTask)
-        main.postDelayed(timeoutTask, 10_000L)
+        main.postDelayed(timeoutTask, 7_000L)
 
         val ua = stream.headers["User-Agent"] ?: stream.headers["user-agent"] ?: Util.CHROME
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(ua)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(12_000)
+            .setConnectTimeoutMs(5_000)
+            .setReadTimeoutMs(8_000)
             .setAllowCrossProtocolRedirects(true)
             .apply {
                 if (stream.headers.isNotEmpty()) setDefaultRequestProperties(stream.headers)
@@ -187,6 +192,7 @@ class LivePlayerActivity : Activity() {
                 if (state == Player.STATE_READY) {
                     main.removeCallbacks(timeoutTask)
                     statusOverlay.visibility = View.GONE
+                    LiveHealthCache.put(stream.url, alive = true, latencyMs = 500L)
                 } else if (state == Player.STATE_ENDED) {
                     tryNextStreamOnFailure("直播流已结束")
                 }
@@ -194,6 +200,7 @@ class LivePlayerActivity : Activity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 main.removeCallbacks(timeoutTask)
+                LiveHealthCache.put(stream.url, alive = false, latencyMs = 9999L)
                 tryNextStreamOnFailure(error.errorCodeName)
             }
         })

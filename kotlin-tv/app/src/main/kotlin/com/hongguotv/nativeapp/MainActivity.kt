@@ -5935,12 +5935,18 @@ class MainActivity : Activity() {
                                 }
                             } ?: showCatalog()
                     else ->
-                        showCatalog(
-                            load =
-                                !localCatalog() &&
-                                    catalog.isEmpty() &&
-                                    (tab == 0 || tab == 2 || tab == 7 && query.isNotBlank())
-                        )
+                        if (tab == 11 && liveHubScreen != null) {
+                            liveHubScreen?.onHostResume()
+                        } else if (tab == 10 && vodScreen != null) {
+                            // 保留已加载的影视片单与滚动状态，不重新拉取爬虫
+                        } else {
+                            showCatalog(
+                                load =
+                                    !localCatalog() &&
+                                        catalog.isEmpty() &&
+                                        (tab == 0 || tab == 2 || tab == 7 && query.isNotBlank())
+                            )
+                        }
                 }
             } else {
                 val waiting = deferredWork
@@ -5986,6 +5992,7 @@ class MainActivity : Activity() {
     // 应用离开前台时暂停播放及后台活动，防止页面不可见时继续消耗资源。
     override fun onStop() {
         phoneConsole.stop()
+        liveHubScreen?.onHostStop()
         homeFeed?.close()
         homeFeed = null
         restoreStoppedPage = true

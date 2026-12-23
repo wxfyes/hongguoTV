@@ -11,10 +11,12 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.OptIn
@@ -35,10 +37,10 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * 独立影视详情与全屏点播播放器 Activity：
- * - 详情态：展示简介、多条播放线路、全集选集网格与「立即播放 / 继续观看」
- * - 全屏播放态：复用 Android 6.0 调优 ExoPlayer + 按需懒加载 WebView 嗅探（parse=1），
- *   支持 ←→ 快退/快进 15 秒、↑↓ 上/下一集、确认键暂停/呼出控制栏、播完自动连播并记住进度
+ * 主流电视点播详情 + 全屏播放器 Activity：
+ * - 详情态：左上 16:9 实时小窗自动预览播放（聚焦按 OK 无缝放大全屏不中断）+ 右侧详情/快捷操作 + 下方选线路与选集；
+ * - 全屏态：←/→ 键随时直接快退/快进（带底部进度条与居中提示，绝不抢焦点），OK 键暂停/继续，
+ *   ↓ 键或菜单键呼出底部操作栏（切换线路/上下集/软硬解/返回小窗），返回键无缝缩回小窗继续播放。
  */
 @OptIn(UnstableApi::class)
 class VodPlayerActivity : Activity() {
@@ -60,11 +62,21 @@ class VodPlayerActivity : Activity() {
     private var detail: VodDetail? = null
     private var selectedRouteIndex = 0
     private var playingEpisodeIndex = 0
+    private var activeRouteIndex = -1
+    private var activeEpisodeIndex = -1
     private var pendingSeekMs = 0L
     private var fullScreenMode = false
+    private var menuOpen = false
     private var playTicket = 0
 
-    // 视图
+    // 共用播放器视图（小窗 <-> 全屏无缝挂载切换）
+    private lateinit var playerView: PlayerView
+    private lateinit var smallPlayerBox: FrameLayout
+    private lateinit var smallPlayerSlot: FrameLayout
+    private lateinit var smallPlayerStatus: TextView
+    private lateinit var smallPlayerHint: TextView
+
+    // 详情页视图
     private lateinit var root: FrameLayout
     private lateinit var detailView: LinearLayout
     private lateinit var detailTitle: TextView
@@ -73,17 +85,24 @@ class VodPlayerActivity : Activity() {
     private lateinit var detailStatus: TextView
     private lateinit var routeRow: LinearLayout
     private lateinit var episodeGrid: LinearLayout
-    private lateinit var playPrimaryBtn: TextView
+    private lateinit var fullScreenBtn: TextView
 
-    private lateinit var playerLayer: FrameLayout
-    private lateinit var playerView: PlayerView
-    private lateinit var playerHud: LinearLayout
+    // 全屏层视图
+    private lateinit var fullLayer: FrameLayout
+    private lateinit var fullPlayerHost: FrameLayout
+    private lateinit var fullStatus: TextView
+    private lateinit var seekOverlay: TextView
+    private lateinit var progressPanel: LinearLayout
     private lateinit var hudTitle: TextView
-    private lateinit var hudProgress: TextView
-    private lateinit var hudActions: LinearLayout
-    private lateinit var playerStatus: TextView
+    private lateinit var hudProgressBar: ProgressBar
+    private lateinit var hudTimeText: TextView
+    private lateinit var hudTipText: TextView
+    private lateinit var menuBar: LinearLayout
 
-    private val hideHudTask = Runnable { if (player?.isPlaying == true) playerHud.visibility = View.GONE }
+    private val hideProgressTask = Runnable {
+        if (!menuOpen && player?.isPlaying == true) progressPanel.visibility = View.GONE
+    }
+    private val hideSeekOverlayTask = Runnable { seekOverlay.visibility = View.GONE }
     private val progressTicker = object : Runnable {
         override fun run() {
             updateHudProgress()
@@ -115,58 +134,123 @@ class VodPlayerActivity : Activity() {
     private fun buildUi() {
         root = FrameLayout(this).apply { setBackgroundColor(TvStyle.background) }
 
-        // ==================== 详情与选集视图 ====================
+        playerView = PlayerView(this).apply {
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            keepScreenOn = true
+            isFocusable = false
+        }
+
+        // ==================== 详情态（左小窗 + 右简介 + 下选源/选集） ====================
         detailView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(32), dp(24), dp(32), dp(20))
+            setPadding(dp(26), dp(20), dp(26), dp(16))
         }
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+
+        // 上半区：左小窗播放器 + 右侧详情信息
+        val topSplit = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        smallPlayerBox = FrameLayout(this).apply {
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(3), dp(3), dp(3), dp(3))
         }
-        val backBtn = pill("← 返回") { finish() }
+        smallPlayerSlot = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        smallPlayerSlot.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+        smallPlayerStatus = TextView(this).apply {
+            text = "准备播放…"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setBackgroundColor(0xB8000000.toInt())
+        }
+        smallPlayerHint = TextView(this).apply {
+            text = "按确认键全屏播放"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setBackgroundColor(0xB8000000.toInt())
+        }
+        smallPlayerBox.addView(smallPlayerSlot, FrameLayout.LayoutParams(-1, -1))
+        smallPlayerBox.addView(smallPlayerStatus, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        smallPlayerBox.addView(
+            smallPlayerHint,
+            FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+                setMargins(dp(6), 0, dp(6), dp(6))
+            },
+        )
+        fun paintSmallBox(focused: Boolean) {
+            smallPlayerBox.background = TvStyle.shape(
+                this,
+                Color.BLACK,
+                border = if (focused) TvStyle.accent else TvStyle.outline,
+                radius = 10,
+            )
+            smallPlayerHint.text = if (focused) "★ 按确认键进入全屏" else "移至画面按 OK 全屏"
+            smallPlayerHint.setBackgroundColor(if (focused) TvStyle.accent else 0xB8000000.toInt())
+        }
+        paintSmallBox(false)
+        smallPlayerBox.setOnFocusChangeListener { _, focused -> paintSmallBox(focused) }
+        smallPlayerBox.setOnClickListener { enterFullScreen() }
+
+        // 右侧详情栏
+        val rightInfo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         detailTitle = TextView(this).apply {
             text = fallbackTitle.ifBlank { "影视详情" }
-            textSize = 24f
+            textSize = 22f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(TvStyle.text)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
-        playPrimaryBtn = pill("立即播放", accent = true) { startEpisode(playingEpisodeIndex, resume = true) }
-        topRow.addView(backBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
-        topRow.addView(detailTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(12) })
-        topRow.addView(playPrimaryBtn, LinearLayout.LayoutParams(-2, -2))
-        detailView.addView(topRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-
         detailMeta = TextView(this).apply {
             text = "来源：$siteName"
-            textSize = 13f
+            textSize = 12f
             setTextColor(TvStyle.muted)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        detailView.addView(detailMeta, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-
         detailDesc = TextView(this).apply {
-            textSize = 13f
-            maxLines = 3
+            textSize = 12f
+            maxLines = 4
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(0xFFC5D0DE.toInt())
         }
-        detailView.addView(detailDesc, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        val rightButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fullScreenBtn = pill("全屏播放", accent = true) { enterFullScreen() }
+        val routeSwitchBtn = pill("换线路") { switchNextRoute() }
+        val decoderBtn = pill("软/硬解") { toggleDecoderMode() }
+        val backBtn = pill("返回") { finish() }
+        listOf(fullScreenBtn, routeSwitchBtn, decoderBtn, backBtn).forEachIndexed { idx, btn ->
+            rightButtons.addView(btn, LinearLayout.LayoutParams(-2, -2).apply { if (idx < 3) rightMargin = dp(8) })
+        }
 
+        rightInfo.addView(detailTitle, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        rightInfo.addView(detailMeta, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        rightInfo.addView(detailDesc, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
+        rightInfo.addView(rightButtons, LinearLayout.LayoutParams(-1, -2))
+
+        topSplit.addView(smallPlayerBox, LinearLayout.LayoutParams(0, dp(220), 46f).apply { rightMargin = dp(18) })
+        topSplit.addView(rightInfo, LinearLayout.LayoutParams(0, dp(220), 54f))
+        detailView.addView(topSplit, LinearLayout.LayoutParams(-1, dp(220)).apply { bottomMargin = dp(12) })
+
+        // 下半区：线路选择行 + 选集网格
         routeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val routeScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             isFocusable = false
             addView(routeRow)
         }
-        detailView.addView(routeScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        detailView.addView(routeScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
         detailStatus = TextView(this).apply {
             text = "正在拉取影片详情与播放线路…"
             textSize = 14f
             setTextColor(TvStyle.muted)
-            setPadding(0, dp(12), 0, dp(12))
+            setPadding(0, dp(8), 0, dp(8))
         }
         detailView.addView(detailStatus, LinearLayout.LayoutParams(-1, -2))
 
@@ -180,59 +264,92 @@ class VodPlayerActivity : Activity() {
         root.addView(detailView, FrameLayout.LayoutParams(-1, -1))
 
         // ==================== 全屏播放层 ====================
-        playerLayer = FrameLayout(this).apply {
+        fullLayer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
         }
-        playerView = PlayerView(this).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            keepScreenOn = true
-        }
-        playerLayer.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+        fullPlayerHost = FrameLayout(this)
+        fullLayer.addView(fullPlayerHost, FrameLayout.LayoutParams(-1, -1))
 
-        playerStatus = TextView(this).apply {
+        fullStatus = TextView(this).apply {
             textSize = 15f
             setTextColor(Color.WHITE)
             setPadding(dp(20), dp(12), dp(20), dp(12))
             background = TvStyle.shape(this@VodPlayerActivity, 0xCC0D1117.toInt(), radius = 10)
             visibility = View.GONE
         }
-        playerLayer.addView(playerStatus, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        fullLayer.addView(fullStatus, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
 
-        playerHud = LinearLayout(this).apply {
+        seekOverlay = TextView(this).apply {
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+            background = TvStyle.shape(this@VodPlayerActivity, 0xD00D1117.toInt(), border = TvStyle.accent, radius = 12)
+            visibility = View.GONE
+        }
+        fullLayer.addView(
+            seekOverlay,
+            FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply {
+                topMargin = dp(48)
+            },
+        )
+
+        // 底部进度条面板 + 按需展开的操作按钮栏（不展开时绝不拦截左右键快进！）
+        progressPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(26), dp(16), dp(26), dp(20))
+            setPadding(dp(28), dp(14), dp(28), dp(18))
             setBackgroundColor(0xD80D1117.toInt())
             visibility = View.GONE
         }
         hudTitle = TextView(this).apply {
-            textSize = 18f
+            textSize = 17f
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        hudProgress = TextView(this).apply {
-            textSize = 13f
-            setTextColor(0xFFB8C4D4.toInt())
+        hudProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progress = 0
+            isFocusable = false
         }
-        hudActions = LinearLayout(this).apply {
+        val timeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        hudActions.addView(pill("暂停/继续") { togglePlayPause() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
-        hudActions.addView(pill("上一集") { stepEpisode(-1) }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
-        hudActions.addView(pill("下一集") { stepEpisode(1) }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
-        hudActions.addView(pill("切换线路") { switchNextRoute() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
-        hudActions.addView(pill("软/硬解切换") { toggleDecoderMode() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
-        hudActions.addView(pill("返回选集") { exitFullScreen() }, LinearLayout.LayoutParams(-2, -2))
+        hudTimeText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+        }
+        hudTipText = TextView(this).apply {
+            text = "←/→ 快退快进  |  确认键 暂停/继续  |  ↓/菜单键 更多功能  |  返回 缩回小窗"
+            textSize = 12f
+            setTextColor(0xFFB8C4D4.toInt())
+            gravity = Gravity.END
+        }
+        timeRow.addView(hudTimeText, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
+        timeRow.addView(hudTipText, LinearLayout.LayoutParams(0, -2, 1f))
 
-        playerHud.addView(hudTitle, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        playerHud.addView(hudProgress, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
-        playerHud.addView(hudActions, LinearLayout.LayoutParams(-1, -2))
-        playerLayer.addView(playerHud, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-        root.addView(playerLayer, FrameLayout.LayoutParams(-1, -1))
+        menuBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        menuBar.addView(pill("暂停/继续") { togglePlayPause() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        menuBar.addView(pill("上一集") { stepEpisode(-1) }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        menuBar.addView(pill("下一集") { stepEpisode(1) }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        menuBar.addView(pill("切换线路") { switchNextRoute() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        menuBar.addView(pill("软/硬解切换") { toggleDecoderMode() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        menuBar.addView(pill("缩回小窗选集") { exitFullScreen() }, LinearLayout.LayoutParams(-2, -2))
+
+        progressPanel.addView(hudTitle, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        progressPanel.addView(hudProgressBar, LinearLayout.LayoutParams(-1, dp(8)).apply { bottomMargin = dp(6) })
+        progressPanel.addView(timeRow, LinearLayout.LayoutParams(-1, -2))
+        progressPanel.addView(menuBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+
+        fullLayer.addView(progressPanel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        root.addView(fullLayer, FrameLayout.LayoutParams(-1, -1))
 
         setContentView(root)
     }
@@ -265,6 +382,7 @@ class VodPlayerActivity : Activity() {
                     if (loaded.routes.isEmpty()) {
                         detailStatus.visibility = View.VISIBLE
                         detailStatus.text = "该影片暂无可播放线路（可能是需要网盘授权的源），请返回切换其他免登录直连站点。"
+                        smallPlayerStatus.text = "暂无可播线路"
                         return@post
                     }
                     detailStatus.visibility = View.GONE
@@ -274,20 +392,18 @@ class VodPlayerActivity : Activity() {
                     val eps = loaded.routes[selectedRouteIndex].episodes
                     playingEpisodeIndex = (history?.episodeIndex ?: 0).coerceIn(0, eps.lastIndex)
                     pendingSeekMs = history?.positionMs ?: 0L
-                    playPrimaryBtn.text = if (history != null && history.positionMs > 5_000L) {
-                        "继续播放 · ${eps[playingEpisodeIndex].name}"
-                    } else {
-                        "立即播放 · ${eps[playingEpisodeIndex].name}"
-                    }
                     renderRoutes()
                     renderEpisodes()
-                    playPrimaryBtn.requestFocus()
+                    smallPlayerBox.requestFocus()
+                    // 进详情页自动在左上小窗直接起播（支持续播）
+                    startEpisode(playingEpisodeIndex, resume = true, enterFull = false)
                 }
             } catch (e: Throwable) {
                 main.post {
                     if (isDestroyed) return@post
                     detailStatus.visibility = View.VISIBLE
                     detailStatus.text = "获取影片详情失败：${e.message ?: "请返回重试或换站点"}"
+                    smallPlayerStatus.text = "加载失败"
                 }
             }
         }
@@ -299,11 +415,14 @@ class VodPlayerActivity : Activity() {
         routes.forEachIndexed { idx, route ->
             val chip = pill("${route.flag} (${route.episodes.size})", selected = idx == selectedRouteIndex) {
                 if (selectedRouteIndex != idx) {
+                    saveProgress()
+                    pendingSeekMs = player?.currentPosition ?: pendingSeekMs
                     selectedRouteIndex = idx
                     val eps = routes[idx].episodes
                     playingEpisodeIndex = playingEpisodeIndex.coerceIn(0, eps.lastIndex)
                     renderRoutes()
                     renderEpisodes()
+                    startEpisode(playingEpisodeIndex, resume = true, enterFull = fullScreenMode)
                 }
             }
             routeRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
@@ -320,9 +439,14 @@ class VodPlayerActivity : Activity() {
                 row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 episodeGrid.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
             }
-            val btn = pill(ep.name, selected = idx == playingEpisodeIndex) {
-                pendingSeekMs = 0L
-                startEpisode(idx, resume = false)
+            val isPlaying = selectedRouteIndex == activeRouteIndex && idx == activeEpisodeIndex
+            val btn = pill((if (isPlaying) "▶ " else "") + ep.name, selected = idx == playingEpisodeIndex) {
+                if (isPlaying && player != null) {
+                    enterFullScreen()
+                } else {
+                    pendingSeekMs = 0L
+                    startEpisode(idx, resume = false, enterFull = false)
+                }
             }
             btn.gravity = Gravity.CENTER
             btn.ellipsize = TextUtils.TruncateAt.END
@@ -343,7 +467,45 @@ class VodPlayerActivity : Activity() {
         }
     }
 
-    private fun startEpisode(index: Int, resume: Boolean) {
+    /** 将同一 PlayerView 无缝挂载到目标容器，小窗与全屏切换零重载零卡顿。 */
+    private fun attachPlayerViewTo(target: FrameLayout) {
+        val currentParent = playerView.parent as? ViewGroup
+        if (currentParent === target) return
+        currentParent?.removeView(playerView)
+        target.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun enterFullScreen() {
+        if (detail?.routes.isNullOrEmpty()) return
+        fullScreenMode = true
+        menuOpen = false
+        menuBar.visibility = View.GONE
+        attachPlayerViewTo(fullPlayerHost)
+        detailView.visibility = View.GONE
+        fullLayer.visibility = View.VISIBLE
+        if (player == null) {
+            startEpisode(playingEpisodeIndex, resume = true, enterFull = true)
+        } else {
+            showProgressBrief()
+        }
+    }
+
+    private fun exitFullScreen() {
+        saveProgress()
+        fullScreenMode = false
+        menuOpen = false
+        menuBar.visibility = View.GONE
+        progressPanel.visibility = View.GONE
+        seekOverlay.visibility = View.GONE
+        attachPlayerViewTo(smallPlayerSlot)
+        fullLayer.visibility = View.GONE
+        detailView.visibility = View.VISIBLE
+        renderRoutes()
+        renderEpisodes()
+        smallPlayerBox.requestFocus()
+    }
+
+    private fun startEpisode(index: Int, resume: Boolean, enterFull: Boolean) {
         val d = detail ?: return
         val s = site ?: return
         val cfg = TvBoxEngine.currentConfig() ?: return
@@ -351,13 +513,18 @@ class VodPlayerActivity : Activity() {
         val ep = route.episodes.getOrNull(index) ?: return
 
         playingEpisodeIndex = index
+        activeRouteIndex = selectedRouteIndex
+        activeEpisodeIndex = index
         if (!resume) pendingSeekMs = 0L
-        fullScreenMode = true
-        detailView.visibility = View.GONE
-        playerLayer.visibility = View.VISIBLE
+
+        if (enterFull && !fullScreenMode) {
+            enterFullScreen()
+        }
         hudTitle.text = "${d.title} · ${ep.name}（${route.flag}）"
-        showPlayerStatus("正在解析「${ep.name}」播放地址…")
-        showHudTemporary()
+        fullScreenBtn.text = "全屏播放 · ${ep.name}"
+        showBothStatus("正在解析「${ep.name}」播放地址…")
+        renderEpisodes()
+        if (fullScreenMode) showProgressBrief()
 
         val ticket = ++playTicket
         releasePlayer()
@@ -367,17 +534,13 @@ class VodPlayerActivity : Activity() {
             try {
                 val playResult = TvBoxEngine.siteClient.play(s, cfg.spider, route.flag, ep.url, cfg.parses)
                 main.post {
-                    if (isDestroyed || ticket != playTicket || !fullScreenMode) return@post
+                    if (isDestroyed || ticket != playTicket) return@post
                     if (playResult.needsSniff) {
-                        showPlayerStatus("正在嗅探视频直链，请稍候…")
+                        showBothStatus("正在嗅探视频直链，请稍候…")
                         sniffer.sniff(playResult.url, playResult.headers, timeoutMs = 10_000L) { sniffed ->
-                            if (isDestroyed || ticket != playTicket || !fullScreenMode) return@sniff
-                            if (sniffed != null) {
-                                openExoPlayer(sniffed.url, sniffed.headers)
-                            } else {
-                                // 嗅探未命中时兜底尝试直接交给 ExoPlayer
-                                openExoPlayer(playResult.url, playResult.headers)
-                            }
+                            if (isDestroyed || ticket != playTicket) return@sniff
+                            if (sniffed != null) openExoPlayer(sniffed.url, sniffed.headers)
+                            else openExoPlayer(playResult.url, playResult.headers)
                         }
                     } else {
                         openExoPlayer(playResult.url, playResult.headers)
@@ -386,8 +549,8 @@ class VodPlayerActivity : Activity() {
             } catch (e: Throwable) {
                 main.post {
                     if (isDestroyed || ticket != playTicket) return@post
-                    showPlayerStatus("解析失败：${e.message ?: "请按确认键切换线路或换站点"}")
-                    showHudPersistent()
+                    showBothStatus("解析失败：${e.message ?: "请切换线路或换站点"}")
+                    if (fullScreenMode) openMenuBar()
                 }
             }
         }
@@ -412,24 +575,24 @@ class VodPlayerActivity : Activity() {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
                     Player.STATE_READY -> {
-                        playerStatus.visibility = View.GONE
+                        hideBothStatus()
                         if (pendingSeekMs > 3_000L && exo.duration > 10_000L && pendingSeekMs < exo.duration - 5_000L) {
                             exo.seekTo(pendingSeekMs)
                             pendingSeekMs = 0L
                         }
-                        showHudTemporary()
+                        if (fullScreenMode) showProgressBrief()
                     }
                     Player.STATE_BUFFERING -> {
-                        showPlayerStatus("正在缓冲…")
+                        showBothStatus("正在缓冲…")
                     }
                     Player.STATE_ENDED -> {
                         saveProgress()
                         val route = detail?.routes?.getOrNull(selectedRouteIndex)
                         if (route != null && playingEpisodeIndex + 1 < route.episodes.size) {
-                            startEpisode(playingEpisodeIndex + 1, resume = false)
+                            startEpisode(playingEpisodeIndex + 1, resume = false, enterFull = fullScreenMode)
                         } else {
-                            showPlayerStatus("本剧已播完")
-                            showHudPersistent()
+                            showBothStatus("本剧已播完")
+                            if (fullScreenMode) openMenuBar()
                         }
                     }
                     else -> Unit
@@ -438,12 +601,12 @@ class VodPlayerActivity : Activity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 val hint = if (decoderMode == VideoDecoderMode.AUTOMATIC) {
-                    "播放器错误（${error.errorCodeName}），可按确认键尝试「软/硬解切换」或「切换线路」"
+                    "播放错误（${error.errorCodeName}），可按↓/菜单键切换「软/硬解」或「切换线路」"
                 } else {
-                    "播放器错误（${error.errorCodeName}），请按确认键「切换线路」"
+                    "播放错误（${error.errorCodeName}），请切换其他线路或站点"
                 }
-                showPlayerStatus(hint)
-                showHudPersistent()
+                showBothStatus(hint)
+                if (fullScreenMode) openMenuBar()
             }
         })
         player = exo
@@ -459,20 +622,26 @@ class VodPlayerActivity : Activity() {
         val exo = player ?: return
         if (exo.isPlaying) {
             exo.pause()
-            showHudPersistent()
+            showSeekBubble("已暂停")
+            showProgressPersistent()
         } else {
             exo.play()
-            showHudTemporary()
+            showSeekBubble("继续播放")
+            showProgressBrief()
         }
     }
 
     private fun seekBy(deltaMs: Long) {
         val exo = player ?: return
-        val dur = exo.duration.takeIf { it > 0 } ?: return
-        val target = (exo.currentPosition + deltaMs).coerceIn(0L, dur)
+        val dur = exo.duration.takeIf { it > 0 }
+        val current = exo.currentPosition.coerceAtLeast(0L)
+        val target = if (dur != null) (current + deltaMs).coerceIn(0L, dur) else (current + deltaMs).coerceAtLeast(0L)
         exo.seekTo(target)
-        updateHudProgress()
-        showHudTemporary()
+        val sec = deltaMs / 1000L
+        val arrow = if (sec > 0) "快进 +${sec}秒 »" else "« 快退 ${sec}秒"
+        showSeekBubble("$arrow  ${formatTime(target)}")
+        updateHudProgress(overridePositionMs = target)
+        showProgressBrief()
     }
 
     private fun stepEpisode(delta: Int) {
@@ -480,17 +649,17 @@ class VodPlayerActivity : Activity() {
         val next = playingEpisodeIndex + delta
         if (next in route.episodes.indices) {
             saveProgress()
-            startEpisode(next, resume = false)
+            closeMenuBar()
+            startEpisode(next, resume = false, enterFull = fullScreenMode)
         } else {
-            showPlayerStatus(if (delta < 0) "已经是第 1 集了" else "已经是最后一集了")
-            main.postDelayed({ if (player?.isPlaying == true) playerStatus.visibility = View.GONE }, 2000L)
+            showSeekBubble(if (delta < 0) "已经是第 1 集" else "已经是最后一集")
         }
     }
 
     private fun switchNextRoute() {
         val routes = detail?.routes.orEmpty()
         if (routes.size <= 1) {
-            showPlayerStatus("当前仅有 1 条播放线路")
+            showSeekBubble("当前仅有 1 条播放线路")
             return
         }
         saveProgress()
@@ -498,30 +667,19 @@ class VodPlayerActivity : Activity() {
         selectedRouteIndex = (selectedRouteIndex + 1) % routes.size
         val eps = routes[selectedRouteIndex].episodes
         playingEpisodeIndex = playingEpisodeIndex.coerceIn(0, eps.lastIndex)
-        startEpisode(playingEpisodeIndex, resume = true)
+        closeMenuBar()
+        renderRoutes()
+        renderEpisodes()
+        startEpisode(playingEpisodeIndex, resume = true, enterFull = fullScreenMode)
     }
 
     private fun toggleDecoderMode() {
         decoderMode = if (decoderMode == VideoDecoderMode.SOFTWARE_ONLY) VideoDecoderMode.AUTOMATIC else VideoDecoderMode.SOFTWARE_ONLY
         pendingSeekMs = player?.currentPosition ?: 0L
         val modeLabel = if (decoderMode == VideoDecoderMode.SOFTWARE_ONLY) "软件解码" else "自动解码"
-        showPlayerStatus("已切换为$modeLabel，正在重新加载…")
-        startEpisode(playingEpisodeIndex, resume = true)
-    }
-
-    private fun exitFullScreen() {
-        saveProgress()
-        playTicket++
-        sniffer.cancel()
-        main.removeCallbacks(progressTicker)
-        main.removeCallbacks(hideHudTask)
-        releasePlayer()
-        fullScreenMode = false
-        playerLayer.visibility = View.GONE
-        detailView.visibility = View.VISIBLE
-        renderRoutes()
-        renderEpisodes()
-        playPrimaryBtn.requestFocus()
+        showBothStatus("已切换为$modeLabel，正在重新加载…")
+        closeMenuBar()
+        startEpisode(playingEpisodeIndex, resume = true, enterFull = fullScreenMode)
     }
 
     private fun saveProgress() {
@@ -548,32 +706,61 @@ class VodPlayerActivity : Activity() {
         )
     }
 
-    private fun updateHudProgress() {
+    private fun updateHudProgress(overridePositionMs: Long? = null) {
         val exo = player ?: return
-        val pos = formatTime(exo.currentPosition.coerceAtLeast(0L))
-        val dur = formatTime(exo.duration.coerceAtLeast(0L))
+        val posMs = overridePositionMs ?: exo.currentPosition.coerceAtLeast(0L)
+        val durMs = exo.duration.coerceAtLeast(0L)
+        val progress = if (durMs > 0) ((posMs * 1000L) / durMs).toInt().coerceIn(0, 1000) else 0
+        hudProgressBar.progress = progress
         val dec = if (decoderMode == VideoDecoderMode.SOFTWARE_ONLY) "软解" else "自动"
         val state = if (exo.isPlaying) "播放中" else "已暂停"
-        hudProgress.text = "$state  $pos / $dur  ·  $dec  |  ←→快进退  ↑↓换集  确认键菜单"
+        hudTimeText.text = "$state  ${formatTime(posMs)} / ${formatTime(durMs)}  ·  $dec"
     }
 
-    private fun showHudTemporary() {
+    private fun showProgressBrief() {
         updateHudProgress()
-        playerHud.visibility = View.VISIBLE
-        main.removeCallbacks(hideHudTask)
-        main.postDelayed(hideHudTask, 4_500L)
+        progressPanel.visibility = View.VISIBLE
+        main.removeCallbacks(hideProgressTask)
+        main.postDelayed(hideProgressTask, 3_500L)
     }
 
-    private fun showHudPersistent() {
+    private fun showProgressPersistent() {
         updateHudProgress()
-        playerHud.visibility = View.VISIBLE
-        main.removeCallbacks(hideHudTask)
-        hudActions.getChildAt(0)?.requestFocus()
+        progressPanel.visibility = View.VISIBLE
+        main.removeCallbacks(hideProgressTask)
     }
 
-    private fun showPlayerStatus(msg: String) {
-        playerStatus.text = msg
-        playerStatus.visibility = View.VISIBLE
+    private fun openMenuBar() {
+        menuOpen = true
+        menuBar.visibility = View.VISIBLE
+        showProgressPersistent()
+        menuBar.post { menuBar.getChildAt(0)?.requestFocus() }
+    }
+
+    private fun closeMenuBar() {
+        menuOpen = false
+        menuBar.visibility = View.GONE
+        if (player?.isPlaying == true) showProgressBrief()
+    }
+
+    private fun showSeekBubble(text: String) {
+        if (!fullScreenMode) return
+        seekOverlay.text = text
+        seekOverlay.visibility = View.VISIBLE
+        main.removeCallbacks(hideSeekOverlayTask)
+        main.postDelayed(hideSeekOverlayTask, 1_800L)
+    }
+
+    private fun showBothStatus(msg: String) {
+        smallPlayerStatus.text = msg
+        smallPlayerStatus.visibility = View.VISIBLE
+        fullStatus.text = msg
+        fullStatus.visibility = View.VISIBLE
+    }
+
+    private fun hideBothStatus() {
+        smallPlayerStatus.visibility = View.GONE
+        fullStatus.visibility = View.GONE
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -585,47 +772,47 @@ class VodPlayerActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
-            val hudVisible = playerHud.visibility == View.VISIBLE
             when (event.keyCode) {
                 KeyEvent.KEYCODE_BACK -> {
-                    if (hudVisible && player?.isPlaying == true) {
-                        playerHud.visibility = View.GONE
-                    } else {
-                        exitFullScreen()
-                    }
+                    if (menuOpen) closeMenuBar() else exitFullScreen()
                     return true
                 }
                 KeyEvent.KEYCODE_MENU -> {
-                    if (hudVisible) playerHud.visibility = View.GONE else showHudPersistent()
+                    if (menuOpen) closeMenuBar() else openMenuBar()
                     return true
                 }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    if (!hudVisible) {
-                        togglePlayPause()
-                        return true
-                    }
-                }
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (!hudVisible) {
-                        seekBy(-15_000L)
-                        return true
-                    }
-                }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (!hudVisible) {
-                        seekBy(15_000L)
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (!menuOpen) {
+                        openMenuBar()
                         return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (!hudVisible) {
-                        stepEpisode(-1)
+                    if (menuOpen) {
+                        closeMenuBar()
+                        return true
+                    } else {
+                        showProgressBrief()
                         return true
                     }
                 }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (!hudVisible) {
-                        stepEpisode(1)
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    if (!menuOpen) {
+                        val step = if (event.repeatCount >= 3) -30_000L else -15_000L
+                        seekBy(step)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    if (!menuOpen) {
+                        val step = if (event.repeatCount >= 3) 30_000L else 15_000L
+                        seekBy(step)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (!menuOpen) {
+                        togglePlayPause()
                         return true
                     }
                 }
@@ -644,10 +831,11 @@ class VodPlayerActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
-        if (fullScreenMode) saveProgress()
+        saveProgress()
         sniffer.cancel()
         main.removeCallbacks(progressTicker)
-        main.removeCallbacks(hideHudTask)
+        main.removeCallbacks(hideProgressTask)
+        main.removeCallbacks(hideSeekOverlayTask)
         releasePlayer()
     }
 
@@ -675,7 +863,7 @@ class VodPlayerActivity : Activity() {
             maxLines = 1
             isFocusable = true
             isClickable = true
-            setPadding(dp(13), dp(8), dp(13), dp(8))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             fun paint(focused: Boolean) {
                 val fill = when {
                     focused -> TvStyle.text
@@ -689,7 +877,7 @@ class VodPlayerActivity : Activity() {
                     selected -> TvStyle.accent
                     else -> TvStyle.text
                 }
-                background = TvStyle.shape(this@VodPlayerActivity, fill, border = if (selected) TvStyle.accent else TvStyle.outline, radius = 10)
+                background = TvStyle.shape(this@VodPlayerActivity, fill, border = if (selected) TvStyle.accent else TvStyle.outline, radius = 9)
                 setTextColor(ink)
             }
             paint(false)

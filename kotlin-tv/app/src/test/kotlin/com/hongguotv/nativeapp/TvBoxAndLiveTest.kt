@@ -1,6 +1,10 @@
 package com.hongguotv.nativeapp
 
+import com.hongguotv.nativeapp.live.LiveChannel
+import com.hongguotv.nativeapp.live.LiveHealthCache
 import com.hongguotv.nativeapp.live.LiveParser
+import com.hongguotv.nativeapp.live.LiveStream
+import com.hongguotv.nativeapp.live.StreamHealth
 import com.hongguotv.nativeapp.tvbox.TvBoxConfigLoader
 import com.hongguotv.nativeapp.tvbox.TvBoxSiteClient
 import org.junit.Assert.assertEquals
@@ -89,5 +93,26 @@ class TvBoxAndLiveTest {
         assertEquals("极速云", routes[0].flag)
         assertEquals(listOf("第01集", "第02集"), routes[0].episodes.map { it.name })
         assertEquals("https://b/1.m3u8", routes[1].episodes.single().url)
+    }
+
+    @Test
+    fun ordersLiveStreamsByHealthCacheAndNormalizesChannelNames() {
+        assertEquals("CCTV1", LiveParser.normalizeChannelKey("CCTV-01 综合高清"))
+        assertEquals("CCTV5+", LiveParser.normalizeChannelKey("CCTV-5+ HD"))
+        assertEquals("湖南卫视", LiveParser.normalizeChannelKey("湖南卫视超清"))
+
+        LiveHealthCache.clear()
+        val dead = LiveStream("http://dead.example.org/1.m3u8")
+        val slow = LiveStream("http://slow.example.org/2.m3u8")
+        val fast = LiveStream("http://fast.example.org/3.m3u8")
+        val unknown = LiveStream("http://unknown.example.org/4.m3u8")
+        LiveHealthCache.put(dead.url, alive = false, latencyMs = 3000)
+        LiveHealthCache.put(slow.url, alive = true, latencyMs = 800)
+        LiveHealthCache.put(fast.url, alive = true, latencyMs = 120)
+
+        val ordered = LiveHealthCache.orderedStreams(listOf(dead, unknown, slow, fast))
+        assertEquals(listOf(fast.url, slow.url, unknown.url, dead.url), ordered.map { it.url })
+        assertEquals(StreamHealth.ALIVE, LiveHealthCache.channelStatus(LiveChannel("CCTV1", "央视", listOf(dead, fast))))
+        assertEquals(StreamHealth.DEAD, LiveHealthCache.channelStatus(LiveChannel("CCTV2", "央视", listOf(dead))))
     }
 }
