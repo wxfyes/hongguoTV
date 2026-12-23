@@ -148,7 +148,12 @@ internal class VodScreen(
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         recentSection.addView(recentHeading, LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-        recentSection.addView(recentRow, LayoutParams(-1, -2))
+        val recentScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            isFocusable = false
+            addView(recentRow)
+        }
+        recentSection.addView(recentScroll, LayoutParams(-1, -2))
         recentSection.visibility = View.GONE
         contentBody.addView(recentSection, LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
 
@@ -347,22 +352,18 @@ internal class VodScreen(
             recentSection.visibility = View.GONE
             return
         }
-        val history = TvBoxEngine.store.loadHistory().take(5)
+        val history = TvBoxEngine.store.loadHistory().take(20)
         if (history.isEmpty()) {
             recentSection.visibility = View.GONE
             return
         }
         recentSection.visibility = View.VISIBLE
-        val cols = 5
         history.forEachIndexed { idx, h ->
             val card = recentHistoryCard(h)
             recentRow.addView(
                 card,
-                LayoutParams(0, -2, 1f).apply { if (idx < cols - 1) rightMargin = dp(10) },
+                LayoutParams(dp(156), -2).apply { if (idx < history.lastIndex) rightMargin = dp(10) },
             )
-        }
-        for (i in history.size until cols) {
-            recentRow.addView(View(activity), LayoutParams(0, 1, 1f).apply { if (i < cols - 1) rightMargin = dp(10) })
         }
     }
 

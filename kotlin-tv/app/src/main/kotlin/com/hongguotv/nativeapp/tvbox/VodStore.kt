@@ -137,7 +137,7 @@ internal class VodStore(context: Context) {
             .filterNot { it.siteKey == entry.siteKey && it.vodId == entry.vodId }
             .toMutableList()
         list.add(0, entry)
-        val trimmed = list.take(40)
+        val trimmed = list.take(100)
         val arr = JSONArray()
         trimmed.forEach { e ->
             arr.put(
