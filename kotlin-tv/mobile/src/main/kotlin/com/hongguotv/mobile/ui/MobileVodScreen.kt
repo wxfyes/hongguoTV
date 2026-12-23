@@ -149,6 +149,7 @@ class MobileVodController(
     }
     private val sniffer = MobileWebSniffer(appContext)
     private val playGen = AtomicInteger(0)
+    private val listGen = AtomicInteger(0)
     private var lastPlayResult: VodPlayResult? = null
     private var sniffTriedForCurrent = false
     private var mimeFallbackTriedForCurrent = false
@@ -371,16 +372,21 @@ class MobileVodController(
     private fun loadSiteHome(site: MobileTvBoxSite) {
         val cfg = config ?: return
         loadJob?.cancel()
+        val ticket = listGen.incrementAndGet()
         loading = true
         error = null
         loadJob = scope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { MobileTvBoxRuntime.siteClient.home(site, cfg.spider) } }
+            if (ticket != listGen.get()) return@launch
             loading = false
             res.onSuccess { p ->
                 categories = p.categories
                 items = p.items
                 page = p.page
                 hasMore = p.hasMore
+                if (p.items.isEmpty() && p.categories.isEmpty()) {
+                    error = "站点「${site.name}」返回空内容（部分国内站会拦截 VPN/代理，或受限于 x86 模拟器），可关闭代理重试或切换其他站点"
+                }
             }.onFailure { err ->
                 error = err.message ?: "加载「${site.name}」失败"
             }

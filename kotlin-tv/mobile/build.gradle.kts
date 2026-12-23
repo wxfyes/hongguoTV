@@ -25,8 +25,8 @@ android {
         applicationId = "com.family.hongguomobile"
         minSdk = 24
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toIntOrNull() ?: 10301
-        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.3.1"
+        versionCode = System.getenv("HONGGUOTV_MOBILE_VERSION_CODE")?.toIntOrNull() ?: 10302
+        versionName = System.getenv("HONGGUOTV_MOBILE_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.3.2"
         buildConfigField("String", "REPOSITORY", "\"wxfyes/hongguoTV\"")
     }
 

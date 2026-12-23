@@ -333,12 +333,38 @@ class MobileTvBoxJarLoader(
             val jarKey = Util.md5(jarSpec)
             val loader = ensureLoader(jarKey, jarSpec)
             recentJarKey = jarKey
-            val className = "com.github.catvod.spider.${site.api.removePrefix("csp_").trim()}"
-            val cls = loader.loadClass(className)
-            val instance = cls.getDeclaredConstructor().newInstance() as Spider
-            if (site.ext.isNotBlank()) instance.init(context.applicationContext, site.ext) else instance.init(context.applicationContext)
+            val cleanApi = site.api.trim()
+            val className = when {
+                cleanApi.startsWith("csp_") -> "com.github.catvod.spider.${cleanApi.substring(4)}"
+                cleanApi.contains('.') -> cleanApi
+                else -> "com.github.catvod.spider.$cleanApi"
+            }
+            val instance = try {
+                val cls = loader.loadClass(className)
+                (cls.getDeclaredConstructor().newInstance() as Spider).also { it.siteKey = site.key }
+            } catch (e: InvocationTargetException) {
+                throw IOException("无法创建爬虫「${site.name}」：${rootCause(e.cause ?: e)}", e.cause ?: e)
+            } catch (t: Throwable) {
+                throw IOException("无法加载爬虫「${site.name}」：${rootCause(t)}", t)
+            }
+            try {
+                if (site.ext.isNotBlank()) instance.init(context.applicationContext, site.ext)
+                else instance.init(context.applicationContext)
+            } catch (t: Throwable) {
+                throw IOException("初始化站点「${site.name}」失败：${rootCause(t)}", t)
+            }
             spiders[cacheKey] = instance
             return instance
+        }
+    }
+
+    private fun rootCause(t: Throwable): String {
+        var cur: Throwable = t
+        while (cur.cause != null && cur.cause !== cur) cur = cur.cause!!
+        return if (cur is UnsatisfiedLinkError) {
+            "缺少本机 CPU 架构的加密库（x86 模拟器受限，真实 ARM64 手机可正常使用）"
+        } else {
+            cur.message?.takeIf { it.isNotBlank() } ?: cur.javaClass.simpleName
         }
     }
 
@@ -396,7 +422,12 @@ class MobileTvBoxJarLoader(
             }
             runCatching { jarFile.setReadOnly() }
             val optDir = File(Path.jar(), "opt_$jarKey").apply { mkdirs() }
-            val loader = DexClassLoader(jarFile.absolutePath, optDir.absolutePath, null, context.classLoader)
+            val loader = DexClassLoader(
+                jarFile.absolutePath,
+                optDir.absolutePath,
+                optDir.absolutePath,
+                Spider::class.java.classLoader,
+            )
             runCatching {
                 val initClass = loader.loadClass("com.github.catvod.spider.Init")
                 val initMethod = initClass.getMethod("init", Context::class.java)
@@ -404,6 +435,16 @@ class MobileTvBoxJarLoader(
             }
             runCatching {
                 val proxyClass = loader.loadClass("com.github.catvod.spider.Proxy")
+                val activePort = Proxy.getPort()
+                if (activePort > 0) {
+                    runCatching {
+                        val field = proxyClass.getDeclaredField("port")
+                        field.isAccessible = true
+                        field.setInt(null, activePort)
+                    }
+                }
+                runCatching { proxyClass.getMethod("init").invoke(null) }
+                runCatching { proxyClass.getMethod("adjustPort").invoke(null) }
                 proxyMethods[jarKey] = proxyClass.getMethod("proxy", Map::class.java)
             }
             loaders[jarKey] = loader
@@ -655,13 +696,30 @@ class MobileTvBoxSiteClient(
             return VodPage(cats, items, 1, maxOf(root.optInt("pagecount", if (items.isNotEmpty()) 2 else 1), 1))
         }
         val spider = jarLoader.getSpider(site, defaultJar)
-        val root = safeJson(runCatching { spider.homeContent(false) }.getOrDefault("{}"))
+        var homeErr: Throwable? = null
+        val homeRaw = try {
+            spider.homeContent(false)
+        } catch (t: Throwable) {
+            homeErr = t
+            "{}"
+        }
+        val root = safeJson(homeRaw)
         val categories = parseCategories(root.optJSONArray("class"))
         var items = parseItems(root.optJSONArray("list"), site)
         if (items.isEmpty()) items = parseItems(safeJson(runCatching { spider.homeVideoContent() }.getOrDefault("{}")).optJSONArray("list"), site)
         if (items.isEmpty() && categories.isNotEmpty()) {
             val first = runCatching { spider.categoryContent(categories.first().id, "1", false, HashMap()) }.getOrDefault("{}")
             items = parseItems(safeJson(first).optJSONArray("list"), site)
+        }
+        if (items.isEmpty() && categories.isEmpty() && homeErr != null) {
+            var cur: Throwable = homeErr
+            while (cur.cause != null && cur.cause !== cur) cur = cur.cause!!
+            val msg = if (cur is UnsatisfiedLinkError) {
+                "站点「${site.name}」需要 ARM 原生库（x86 模拟器暂不支持，真实手机正常）"
+            } else {
+                "加载「${site.name}」失败：${cur.message?.takeIf { it.isNotBlank() } ?: cur.javaClass.simpleName}"
+            }
+            throw IOException(msg, cur)
         }
         return VodPage(categories, items, page = 1, pageCount = 1)
     }
