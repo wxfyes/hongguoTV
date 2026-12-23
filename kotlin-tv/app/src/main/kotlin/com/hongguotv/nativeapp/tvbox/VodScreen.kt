@@ -154,6 +154,16 @@ internal class VodScreen(
     private fun loadAll(forceConfig: Boolean, targetSiteKey: String? = null) {
         val ticket = ++serial
         searchModeKeyword = ""
+
+        // 命中启动后静默预加载缓存 -> 0 毫秒瞬间秒开影视首页！
+        if (!forceConfig) {
+            val cached = TvBoxEngine.getPrefetchedHome(targetSiteKey)
+            if (cached != null) {
+                applyLoadedHome(cached.config, cached.orderedSites, cached.activeSite, cached.page)
+                return
+            }
+        }
+
         statusText.visibility = View.VISIBLE
         statusText.text = if (forceConfig) "正在刷新影视配置与爬虫…" else "正在加载影视站点…"
         gridContainer.removeAllViews()
@@ -161,6 +171,17 @@ internal class VodScreen(
 
         worker.execute {
             try {
+                // 如果后台预加载刚好正在收尾，直接接管结果，绝不重复发起爬虫请求
+                if (!forceConfig) {
+                    val awaited = TvBoxEngine.awaitPrefetchedHome(targetSiteKey)
+                    if (awaited != null) {
+                        main.post {
+                            if (closed || ticket != serial) return@post
+                            applyLoadedHome(awaited.config, awaited.orderedSites, awaited.activeSite, awaited.page)
+                        }
+                        return@execute
+                    }
+                }
                 val cfg = TvBoxEngine.loadConfig(forceReload = forceConfig)
                 val sites = TvBoxEngine.orderedSites(cfg)
                 if (sites.isEmpty()) throw IllegalStateException("该配置未包含支持的影视站点")
@@ -185,21 +206,10 @@ internal class VodScreen(
                 }
                 val page = loadedPage ?: throw (lastErr ?: IllegalStateException("加载站点失败"))
                 TvBoxEngine.store.selectedSiteKey = activeSite.key
+                TvBoxEngine.cacheVodHome(cfg, sites, activeSite, page)
                 main.post {
                     if (closed || ticket != serial) return@post
-                    config = cfg
-                    orderedSites = sites
-                    currentSite = activeSite
-                    categories = page.categories
-                    selectedCategoryId = ""
-                    items = page.items
-                    currentPage = 1
-                    hasMore = false
-                    siteLabel.text = "站点：${activeSite.name}（共 ${sites.size} 源）"
-                    statusText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-                    if (items.isEmpty()) statusText.text = "该站点首页暂无片单，请点上方分类或切换其他站点"
-                    renderCategories()
-                    renderGrid()
+                    applyLoadedHome(cfg, sites, activeSite, page)
                 }
             } catch (e: Throwable) {
                 main.post {
@@ -211,6 +221,22 @@ internal class VodScreen(
                 }
             }
         }
+    }
+
+    private fun applyLoadedHome(cfg: TvBoxConfig, sites: List<TvBoxSite>, activeSite: TvBoxSite, page: VodPage) {
+        config = cfg
+        orderedSites = sites
+        currentSite = activeSite
+        categories = page.categories
+        selectedCategoryId = ""
+        items = page.items
+        currentPage = 1
+        hasMore = false
+        siteLabel.text = "站点：${activeSite.name}（共 ${sites.size} 源）"
+        statusText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        if (items.isEmpty()) statusText.text = "该站点首页暂无片单，请点上方分类或切换其他站点"
+        renderCategories()
+        renderGrid()
     }
 
     private fun loadCategory(tid: String, pageNum: Int) {

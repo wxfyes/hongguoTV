@@ -230,6 +230,11 @@ class MainActivity : Activity() {
             }
         }
         warmer.enqueue("rank:ALL:1") { extra(repository.warmRankPage(RankBoard.ALL, 1).items) }
+        warmer.enqueue("tvbox:prefetch") {
+            TvBoxEngine.prefetchVodHomeAsync(applicationContext) { covers ->
+                covers.forEach { cover -> artwork.warm(cover) }
+            }
+        }
         warmer.enqueue("discovery") { extra(repository.warmDiscovery().items) }
         for (page in 2..5) warmer.enqueue("rank:ALL:$page") { repository.warmRankPage(RankBoard.ALL, page) }
         RankBoard.entries.filter { it != RankBoard.ALL }.forEach { board ->
@@ -928,6 +933,7 @@ class MainActivity : Activity() {
         vodScreen = null
         liveHubScreen?.close()
         liveHubScreen = null
+        catalogShell?.setImmersiveContent(false)
         continuousCatalog?.let { view ->
             view.capture()?.let { continuousPositions[continuousKey] = it }
             view.close()
@@ -1223,7 +1229,12 @@ class MainActivity : Activity() {
         }
         if (tab == 11) {
             favoriteMonitor.stop()
-            val live = LiveHubScreen(this, tvTools) { anchor -> phoneConsole.show(anchor) }
+            val live = LiveHubScreen(
+                this,
+                tvTools,
+                onOpenPhoneConfig = { anchor -> phoneConsole.show(anchor) },
+                onToggleFullScreen = { full -> catalogShell?.setImmersiveContent(full) },
+            )
             liveHubScreen = live
             container.addView(live, lp(-1, 0).apply { weight = 1f })
             if (focusNav) nav[11].requestFocus()
@@ -5771,6 +5782,9 @@ class MainActivity : Activity() {
             playerShortcutKeys.remove(key)
         }
         if (event.action == KeyEvent.ACTION_DOWN) gradualPreloader?.yieldToUser()
+        if (screen == "catalog" && tab == 11 && liveHubScreen?.isFullScreen == true) {
+            if (liveHubScreen?.handleFullScreenKeyEvent(event) == true) return true
+        }
         if (screen == "catalog" && event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) goBack()
             return true
@@ -6014,7 +6028,10 @@ class MainActivity : Activity() {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) gradualPreloader?.pause()
         if (::artwork.isInitialized) artwork.trimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) cancelPrefetch()
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            cancelPrefetch()
+            TvBoxEngine.trimMemory(aggressive = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        }
     }
 
     // 页面销毁时释放播放器、请求和工作线程，避免资源继续持有旧 Activity。

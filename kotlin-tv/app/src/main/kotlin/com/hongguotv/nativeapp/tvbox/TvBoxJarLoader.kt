@@ -40,6 +40,63 @@ internal class TvBoxJarLoader(
         recentJarKey = null
     }
 
+    /**
+     * 自动清理过期的 spider.jar 与 dex 优化缓存（保留最近 maxJars 个且总容量不超过 maxBytes），
+     * 避免老电视反复切换影视源后堆积垃圾撑爆存储空间。
+     */
+    fun pruneDiskCache(
+        keepJarKeys: Set<String> = loaders.keys,
+        maxJars: Int = 3,
+        maxBytes: Long = 24L * 1024 * 1024,
+    ) {
+        runCatching {
+            val jarDir = Path.jar()
+            val files = jarDir.listFiles().orEmpty()
+            val jars = files.filter { it.isFile && it.name.endsWith(".jar") }
+                .sortedByDescending { it.lastModified() }
+            val keepNames = HashSet<String>()
+            keepJarKeys.forEach { keepNames += "$it.jar" }
+
+            var usedBytes = 0L
+            var keptCount = 0
+            for (jar in jars) {
+                val protected = jar.name in keepNames
+                val jarKey = jar.name.removeSuffix(".jar")
+                val optDir = File(jarDir, "opt_$jarKey")
+                val entrySize = jar.length() + dirSize(optDir)
+                if (protected || (keptCount < maxJars && usedBytes + entrySize <= maxBytes)) {
+                    keepNames += jar.name
+                    keptCount++
+                    usedBytes += entrySize
+                } else {
+                    jar.setWritable(true)
+                    jar.delete()
+                    deleteRecursively(optDir)
+                }
+            }
+            // 清理孤立的 opt_* 目录
+            files.filter { it.isDirectory && it.name.startsWith("opt_") }.forEach { dir ->
+                val jarName = dir.name.removePrefix("opt_") + ".jar"
+                if (jarName !in keepNames) deleteRecursively(dir)
+            }
+        }
+    }
+
+    private fun dirSize(file: File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) return file.length()
+        return file.listFiles().orEmpty().sumOf { dirSize(it) }
+    }
+
+    private fun deleteRecursively(file: File) {
+        if (!file.exists()) return
+        if (file.isDirectory) {
+            file.listFiles().orEmpty().forEach { deleteRecursively(it) }
+        }
+        file.setWritable(true)
+        file.delete()
+    }
+
     fun getSpider(site: TvBoxSite, defaultJar: String): Spider {
         val jarSpec = site.jar.ifBlank { defaultJar }
         if (jarSpec.isBlank()) throw IOException("当前站点缺少 spider.jar 地址")
@@ -118,6 +175,7 @@ internal class TvBoxJarLoader(
                 Util.writeFile(target, cleanBytes)
             }
             target.setReadOnly()
+            runCatching { pruneDiskCache(keepJarKeys = loaders.keys + jarKey) }
             val optDir = File(jarDir, "opt_$jarKey").apply { mkdirs() }
             val loader = DexClassLoader(
                 target.absolutePath,

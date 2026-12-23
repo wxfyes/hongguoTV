@@ -2,13 +2,13 @@
 package com.hongguotv.nativeapp.live
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -35,19 +35,18 @@ import com.hongguotv.nativeapp.tvbox.TvBoxLiveSource
 import java.util.concurrent.Executors
 
 /**
- * TV 端「有线电视机顶盒」风格直播大厅：
- * - 左侧（54%）：16:9 实时电视小窗画面，焦点移到画面按 OK 立即全屏；
- * - 右侧（46%）：节目单（分组横栏 + 上下频道列表）：
- *   * 点选分组/频道**绝不重建当前聚焦控件**，遥控器焦点纹丝不动，一步步顺滑操作；
- *   * 换台触发 4 线并发竞速，0.2~1 秒自动锁定最快的真实视频流秒播；
- *   * 频道行按 ← 精准落到左侧小窗画面，再按 ← 才回最左侧导航栏。
+ * TV 端「有线电视机顶盒」风格直播大厅 + 原地 0 毫秒无缝全屏播放器：
+ * - 小窗与全屏共用同一个固定不 detach 的 PlayerView 和 ExoPlayer，切全屏/退小窗零重载、零重新解析、不断流；
+ * - 左侧（54%）16:9 实时电视小窗 + EPG 正在播/下档节目预告，右侧（46%）分组节目单（就地刷新高亮不丢焦点）；
+ * - 全屏下按 OK/菜单键呼出左侧透明双列节目单抽屉，同步显示绿色「● 可播」测活报告与各台当前节目预告！
  */
 @OptIn(UnstableApi::class)
 internal class LiveHubScreen(
     private val activity: Activity,
     private val tools: TvTools,
     private val onOpenPhoneConfig: (View) -> Unit,
-) : LinearLayout(activity) {
+    private val onToggleFullScreen: (Boolean) -> Unit = {},
+) : FrameLayout(activity) {
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r ->
@@ -70,9 +69,15 @@ internal class LiveHubScreen(
     private var autoFailoverCount = 0
 
     private var previewPlayer: ExoPlayer? = null
-    private var launchedFullScreen = false
+    private var fullScreenMode = false
+    private var drawerGroupIndex = 0
+
+    val isFullScreen: Boolean get() = fullScreenMode
 
     private val previewBoxId = View.generateViewId()
+
+    // 第 1 层：机顶盒分栏主内容
+    private val splitContent = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val sourceLabel = TextView(activity).apply {
         textSize = 13f
         setTextColor(TvStyle.muted)
@@ -80,25 +85,6 @@ internal class LiveHubScreen(
         ellipsize = TextUtils.TruncateAt.END
     }
     private val previewBox = FrameLayout(activity).apply { id = previewBoxId }
-    private val previewPlayerView = PlayerView(activity).apply {
-        useController = false
-        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-        isFocusable = false
-    }
-    private val previewStatus = TextView(activity).apply {
-        text = "正在加载电视直播源…"
-        textSize = 13f
-        setTextColor(Color.WHITE)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
-        setBackgroundColor(0xB8000000.toInt())
-    }
-    private val previewHint = TextView(activity).apply {
-        text = "按确认键全屏观看"
-        textSize = 11f
-        setTextColor(Color.WHITE)
-        setPadding(dp(10), dp(4), dp(10), dp(4))
-        setBackgroundColor(0xB8000000.toInt())
-    }
     private val nowPlayingTitle = TextView(activity).apply {
         text = "准备中…"
         textSize = 17f
@@ -107,6 +93,14 @@ internal class LiveHubScreen(
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
+    private val nowPlayingEpg = TextView(activity).apply {
+        text = ""
+        textSize = 12f
+        setTextColor(0xFFF3C669.toInt())
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        visibility = View.GONE
+    }
     private val nowPlayingMeta = TextView(activity).apply {
         text = "右侧选台即预览 · 再按确认全屏 · ←键移到画面"
         textSize = 12f
@@ -114,24 +108,87 @@ internal class LiveHubScreen(
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
-    private val groupRow = LinearLayout(activity).apply { orientation = HORIZONTAL }
-    private val channelList = LinearLayout(activity).apply { orientation = VERTICAL }
+    private val groupRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+    private val channelList = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val channelScroll = ScrollView(activity).apply {
         isVerticalScrollBarEnabled = false
         isFocusable = false
     }
     private lateinit var firstFocusable: View
 
+    // 第 2 层：唯一固定挂载的播放器容器（小窗 <-> 全屏仅原地修改坐标与宽高，绝不 detach SurfaceView！）
+    private val playerSurfaceHost = FrameLayout(activity).apply {
+        setBackgroundColor(Color.BLACK)
+        isFocusable = false
+        isClickable = false
+    }
+    private val previewPlayerView = PlayerView(activity).apply {
+        useController = false
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        keepScreenOn = true
+        isFocusable = false
+    }
+    private val previewStatus = TextView(activity).apply {
+        text = "正在加载电视直播源…"
+        textSize = 13f
+        setTextColor(Color.WHITE)
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        background = TvStyle.shape(activity, 0xCC0D1117.toInt(), radius = 10)
+    }
+    private val previewHint = TextView(activity).apply {
+        text = "按确认键全屏观看"
+        textSize = 11f
+        setTextColor(Color.WHITE)
+        setPadding(dp(10), dp(4), dp(10), dp(4))
+        setBackgroundColor(0xB8000000.toInt())
+    }
+
+    // 第 3 层：全屏透明浮层（左上 EPG HUD + 左侧带绿标测活与节目预告的双列抽屉）
+    private val fullOverlayLayer = FrameLayout(activity).apply {
+        setBackgroundColor(Color.TRANSPARENT)
+        visibility = View.GONE
+    }
+    private val hudBox = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(12), dp(22), dp(12))
+        background = TvStyle.shape(activity, 0xD210141C.toInt(), border = TvStyle.accent, radius = 12)
+        visibility = View.GONE
+    }
+    private val hudTitle = TextView(activity).apply {
+        textSize = 20f
+        setTextColor(Color.WHITE)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
+    private val hudEpg = TextView(activity).apply {
+        textSize = 13f
+        setTextColor(0xFFF3C669.toInt())
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        visibility = View.GONE
+    }
+    private val hudSub = TextView(activity).apply {
+        textSize = 12f
+        setTextColor(0xFFB8C4D4.toInt())
+    }
+    private val drawer = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setBackgroundColor(0xEA0E131B.toInt())
+        setPadding(dp(14), dp(16), dp(14), dp(16))
+        visibility = View.GONE
+    }
+    private val drawerGroups = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private val drawerChannels = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
     private val previewTimeoutTask = Runnable { tryNextPreviewStream("连接超时") }
+    private val hideHudTask = Runnable { hudBox.visibility = View.GONE }
 
     init {
-        orientation = VERTICAL
         TvBoxEngine.ensureInit(activity, activity)
         healthChecker = LiveHealthChecker(TvBoxEngine.http)
 
-        // 顶部精简工具栏
+        // ==================== 第 1 层：机顶盒分栏视图 ====================
         val header = LinearLayout(activity).apply {
-            orientation = HORIZONTAL
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(activity).apply {
@@ -140,8 +197,8 @@ internal class LiveHubScreen(
             setTextColor(TvStyle.text)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
-        header.addView(title, LayoutParams(-2, -2).apply { rightMargin = dp(12) })
-        header.addView(sourceLabel, LayoutParams(0, -2, 1f).apply { rightMargin = dp(10) })
+        header.addView(title, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
+        header.addView(sourceLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(10) })
 
         val switchBtn = pill("切换直播源") { showSourcePicker(it) }
         val refreshBtn = pill("更新测活") {
@@ -150,28 +207,19 @@ internal class LiveHubScreen(
             loadCurrentSource(forceConfig = true)
         }
         val phoneBtn = pill("扫码配源") { onOpenPhoneConfig(it) }
-        header.addView(switchBtn, LayoutParams(-2, -2).apply { rightMargin = dp(8) })
-        header.addView(refreshBtn, LayoutParams(-2, -2).apply { rightMargin = dp(8) })
-        header.addView(phoneBtn, LayoutParams(-2, -2))
-        addView(header, LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        header.addView(switchBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        header.addView(refreshBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        header.addView(phoneBtn, LinearLayout.LayoutParams(-2, -2))
+        splitContent.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
-        // 主体：机顶盒左右分栏（左小窗实时画面 + 右节目单）
-        val split = LinearLayout(activity).apply { orientation = HORIZONTAL }
+        val split = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
 
-        // 左侧：16:9 小窗画面 + 频道信息 + 快捷按钮
-        val leftPane = LinearLayout(activity).apply { orientation = VERTICAL }
+        // 左侧：16:9 小窗占位框 + 频道信息 + EPG 预告 + 快捷按钮
+        val leftPane = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         previewBox.apply {
             isFocusable = true
             isClickable = true
             setPadding(dp(3), dp(3), dp(3), dp(3))
-            addView(previewPlayerView, FrameLayout.LayoutParams(-1, -1))
-            addView(previewStatus, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-            addView(
-                previewHint,
-                FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-                    setMargins(dp(8), 0, dp(8), dp(8))
-                },
-            )
             fun paint(focused: Boolean) {
                 background = TvStyle.shape(
                     activity,
@@ -179,55 +227,96 @@ internal class LiveHubScreen(
                     border = if (focused) TvStyle.accent else TvStyle.outline,
                     radius = 10,
                 )
-                previewHint.text = if (focused) "★ 按确认键立即全屏观看" else "移至画面按确认键全屏"
+                previewHint.text = if (focused) "★ 按确认键无缝全屏观看" else "移至画面按确认键全屏"
                 previewHint.setBackgroundColor(if (focused) TvStyle.accent else 0xB8000000.toInt())
             }
             paint(false)
             setOnFocusChangeListener { _, focused -> paint(focused) }
-            setOnClickListener { openFullScreen() }
+            setOnClickListener { enterFullScreen() }
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (!fullScreenMode) syncPlayerHostBounds()
+            }
         }
         firstFocusable = previewBox
-        leftPane.addView(previewBox, LayoutParams(-1, dp(250)).apply { bottomMargin = dp(12) })
-
-        leftPane.addView(nowPlayingTitle, LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        leftPane.addView(nowPlayingMeta, LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        leftPane.addView(previewBox, LinearLayout.LayoutParams(-1, dp(246)).apply { bottomMargin = dp(10) })
+        leftPane.addView(nowPlayingTitle, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        leftPane.addView(nowPlayingEpg, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        leftPane.addView(nowPlayingMeta, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
         val leftActions = LinearLayout(activity).apply {
-            orientation = HORIZONTAL
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val fullBtn = pill("全屏播放", accent = true) { openFullScreen() }
-        val nextLineBtn = pill("切换线路") { stepPreviewStream() }
-        leftActions.addView(fullBtn, LayoutParams(-2, -2).apply { rightMargin = dp(10) })
-        leftActions.addView(nextLineBtn, LayoutParams(-2, -2))
-        leftPane.addView(leftActions, LayoutParams(-1, -2))
+        val fullBtn = pill("全屏播放", accent = true) { enterFullScreen() }
+        val nextLineBtn = pill("切换线路") { stepPreviewStream(1) }
+        leftActions.addView(fullBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        leftActions.addView(nextLineBtn, LinearLayout.LayoutParams(-2, -2))
+        leftPane.addView(leftActions, LinearLayout.LayoutParams(-1, -2))
 
         // 右侧：节目单（分组横栏 + 频道列表）
         val rightPane = LinearLayout(activity).apply {
-            orientation = VERTICAL
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = TvStyle.shape(activity, TvStyle.surface, border = TvStyle.outline, radius = 12)
         }
         val epgHeading = TextView(activity).apply {
-            text = "电视节目单（选台预览 · 再按确认全屏 · ←回小窗）"
+            text = "电视节目单（选台预览 · 再按确认无缝全屏 · ←回小窗）"
             textSize = 12f
             setTextColor(TvStyle.muted)
         }
-        rightPane.addView(epgHeading, LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        rightPane.addView(epgHeading, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
         val groupScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             isFocusable = false
             addView(groupRow)
         }
-        rightPane.addView(groupScroll, LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        rightPane.addView(groupScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        channelScroll.addView(channelList, LayoutParams(-1, -2))
-        rightPane.addView(channelScroll, LayoutParams(-1, 0, 1f))
+        channelScroll.addView(channelList, LinearLayout.LayoutParams(-1, -2))
+        rightPane.addView(channelScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        split.addView(leftPane, LayoutParams(0, -1, 54f).apply { rightMargin = dp(16) })
-        split.addView(rightPane, LayoutParams(0, -1, 46f))
-        addView(split, LayoutParams(-1, 0, 1f))
+        split.addView(leftPane, LinearLayout.LayoutParams(0, -1, 54f).apply { rightMargin = dp(16) })
+        split.addView(rightPane, LinearLayout.LayoutParams(0, -1, 46f))
+        splitContent.addView(split, LinearLayout.LayoutParams(-1, 0, 1f))
+        addView(splitContent, LayoutParams(-1, -1))
+
+        // ==================== 第 2 层：唯一固定播放器容器 ====================
+        playerSurfaceHost.addView(previewPlayerView, LayoutParams(-1, -1))
+        playerSurfaceHost.addView(previewStatus, LayoutParams(-2, -2, Gravity.CENTER))
+        playerSurfaceHost.addView(
+            previewHint,
+            LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+                setMargins(dp(8), 0, dp(8), dp(8))
+            },
+        )
+        addView(playerSurfaceHost, LayoutParams(dp(360), dp(240)))
+
+        // ==================== 第 3 层：全屏透明浮层 ====================
+        hudBox.addView(hudTitle)
+        hudBox.addView(hudEpg, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        hudBox.addView(hudSub, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        fullOverlayLayer.addView(
+            hudBox,
+            LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                setMargins(dp(28), dp(24), dp(28), 0)
+            },
+        )
+
+        val gScroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            isFocusable = false
+            addView(drawerGroups)
+        }
+        val cScroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            isFocusable = false
+            addView(drawerChannels)
+        }
+        drawer.addView(gScroll, LinearLayout.LayoutParams(dp(140), -1).apply { rightMargin = dp(10) })
+        drawer.addView(cScroll, LinearLayout.LayoutParams(dp(310), -1))
+        fullOverlayLayer.addView(drawer, LayoutParams(-2, -1, Gravity.START))
+        addView(fullOverlayLayer, LayoutParams(-1, -1))
     }
 
     fun entry(): View = firstFocusable
@@ -239,22 +328,7 @@ internal class LiveHubScreen(
 
     fun onHostResume() {
         if (closed) return
-        if (groups.isEmpty()) return
-        if (launchedFullScreen) {
-            launchedFullScreen = false
-            val prevGroup = browsingGroupIndex
-            playingGroupIndex = LiveSessionHolder.lastGroupIndex.coerceIn(0, groups.lastIndex)
-            playingChannelIndex = LiveSessionHolder.lastChannelIndex.coerceIn(0, groups[playingGroupIndex].channels.lastIndex)
-            playingStreamIndex = LiveSessionHolder.lastStreamIndex
-            browsingGroupIndex = playingGroupIndex
-            if (prevGroup != browsingGroupIndex) {
-                updateGroupChipVisuals()
-                renderChannels()
-            } else {
-                updateChannelRowVisuals()
-            }
-            playPreviewDirect(resetFailover = false)
-        } else if (previewPlayer == null) {
+        if (groups.isNotEmpty() && previewPlayer == null) {
             playPreviewDirect(resetFailover = false)
         }
     }
@@ -273,10 +347,134 @@ internal class LiveHubScreen(
         closed = true
         requestSerial++
         playSerial++
+        if (fullScreenMode) {
+            fullScreenMode = false
+            onToggleFullScreen(false)
+        }
         main.removeCallbacksAndMessages(null)
         releasePreviewPlayer()
         if (::healthChecker.isInitialized) healthChecker.close()
         worker.shutdownNow()
+    }
+
+    /** 将唯一固定的 playerSurfaceHost 对齐到小窗占位框内部，全程零 detach 零黑屏。 */
+    private fun syncPlayerHostBounds() {
+        if (fullScreenMode) return
+        val w = previewBox.width
+        val h = previewBox.height
+        if (w <= 0 || h <= 0) return
+        val inset = dp(3)
+        var left = inset
+        var top = inset
+        var v: View? = previewBox
+        while (v != null && v !== this) {
+            left += v.left
+            top += v.top
+            v = v.parent as? View
+        }
+        val targetW = (w - inset * 2).coerceAtLeast(1)
+        val targetH = (h - inset * 2).coerceAtLeast(1)
+        val lp = playerSurfaceHost.layoutParams as LayoutParams
+        if (lp.width != targetW || lp.height != targetH || lp.leftMargin != left || lp.topMargin != top) {
+            lp.width = targetW
+            lp.height = targetH
+            lp.leftMargin = left
+            lp.topMargin = top
+            playerSurfaceHost.layoutParams = lp
+        }
+    }
+
+    /** 原地 0 毫秒直接放大全屏：不释放解码器、不重建 Surface、不重新解析！ */
+    private fun enterFullScreen() {
+        if (groups.isEmpty() || fullScreenMode) return
+        fullScreenMode = true
+        drawer.visibility = View.GONE
+        previewHint.visibility = View.GONE
+        splitContent.visibility = View.GONE
+        onToggleFullScreen(true)
+
+        val lp = playerSurfaceHost.layoutParams as LayoutParams
+        lp.width = LayoutParams.MATCH_PARENT
+        lp.height = LayoutParams.MATCH_PARENT
+        lp.leftMargin = 0
+        lp.topMargin = 0
+        playerSurfaceHost.layoutParams = lp
+
+        fullOverlayLayer.visibility = View.VISIBLE
+        showFullHud()
+        if (previewPlayer == null) {
+            startChannelWithRace()
+        }
+    }
+
+    /** 原地 0 毫秒缩回机顶盒小窗继续播放，绝不中断当前节目！ */
+    fun exitFullScreen() {
+        if (!fullScreenMode) return
+        closeDrawer()
+        fullScreenMode = false
+        main.removeCallbacks(hideHudTask)
+        hudBox.visibility = View.GONE
+        fullOverlayLayer.visibility = View.GONE
+        onToggleFullScreen(false)
+        splitContent.visibility = View.VISIBLE
+        previewHint.visibility = View.VISIBLE
+        if (browsingGroupIndex != playingGroupIndex) {
+            browsingGroupIndex = playingGroupIndex
+            updateGroupChipVisuals()
+            renderChannels()
+        } else {
+            updateChannelRowVisuals()
+        }
+        previewBox.post {
+            syncPlayerHostBounds()
+            previewBox.requestFocus()
+        }
+    }
+
+    /** 全屏态遥控器按键接管（由 MainActivity.dispatchKeyEvent 转发）。 */
+    fun handleFullScreenKeyEvent(event: KeyEvent): Boolean {
+        if (!fullScreenMode) return false
+        val code = event.keyCode
+        if (drawer.visibility == View.VISIBLE) {
+            if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    closeDrawer()
+                }
+                return true
+            }
+            return false
+        }
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                    stepChannel(-1)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    stepChannel(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    stepPreviewStream(-1)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    stepPreviewStream(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU -> {
+                    openDrawer()
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    exitFullScreen()
+                    return true
+                }
+            }
+        } else if (event.action == KeyEvent.ACTION_UP && code == KeyEvent.KEYCODE_BACK) {
+            return true
+        }
+        return false
     }
 
     private fun loadCurrentSource(forceConfig: Boolean) {
@@ -285,7 +483,7 @@ internal class LiveHubScreen(
         healthChecker.cancelPrecheck()
         releasePreviewPlayer()
         previewStatus.visibility = View.VISIBLE
-        previewStatus.text = "正在并发拉取高活直播源…"
+        previewStatus.text = "正在并发聚合全网直播源…"
         channelList.removeAllViews()
         groupRow.removeAllViews()
 
@@ -306,7 +504,6 @@ internal class LiveHubScreen(
                 val preferred = distinctSources.firstOrNull { it.url == store.selectedLiveSourceUrl }
                     ?: distinctSources.first()
 
-                // 进程内缓存命中（非强制刷新且来源一致）-> 0 毫秒秒开，无需重复拉网！
                 var loadedGroups: List<LiveGroup> = emptyList()
                 var usedSource = preferred
                 if (!forceConfig && LiveSessionHolder.groups.isNotEmpty() && LiveSessionHolder.sourceUrl == preferred.url) {
@@ -346,7 +543,8 @@ internal class LiveHubScreen(
                     updateSourceLabel()
                     renderGroups()
                     renderChannels()
-                    startGroupPrecheck()
+                    previewBox.post { syncPlayerHostBounds() }
+                    startGroupPrecheck(browsingGroupIndex)
                     startChannelWithRace()
                 }
             } catch (e: Throwable) {
@@ -359,24 +557,27 @@ internal class LiveHubScreen(
         }
     }
 
-    /** 换台入口：先 4 线并发竞速挑出最先返回真实视频流的线路，再立刻起播，彻底告别串行等死链！ */
+    /** 换台入口：4 线并发竞速挑出最先吐出真实视频流的线路 + 异步拉取该台 EPG 节目预告！ */
     private fun startChannelWithRace() {
         val group = groups.getOrNull(playingGroupIndex) ?: return
         val ch = group.channels.getOrNull(playingChannelIndex) ?: return
         val ticket = ++playSerial
         autoFailoverCount = 0
         releasePreviewPlayer()
+
         nowPlayingTitle.text = "${playingChannelIndex + 1}. ${ch.name}"
         nowPlayingMeta.text = "${group.name} · 共 ${ch.streams.size} 条备线 · 正在极速择优…"
+        updateCurrentChannelEpg(ch.name)
         previewStatus.visibility = View.VISIBLE
         previewStatus.text = "正在为 ${ch.name} 竞速挑最快线路…"
+        if (fullScreenMode) showFullHud()
 
         healthChecker.raceBestStreamAsync(ch) { _, bestOrderedIdx, _ ->
             main.post {
                 if (closed || ticket != playSerial) return@post
                 playingStreamIndex = bestOrderedIdx
                 autoFailoverCount = 0
-                refreshChannelHealthBadges()
+                refreshAllHealthBadges()
                 playPreviewDirect(resetFailover = false)
             }
         }
@@ -400,8 +601,10 @@ internal class LiveHubScreen(
 
         nowPlayingTitle.text = "${playingChannelIndex + 1}. ${ch.name}"
         nowPlayingMeta.text = "${group.name} · 线路 ${playingStreamIndex + 1}/${ordered.size} · 移至画面按 OK 全屏"
+        updateCurrentChannelEpg(ch.name)
         previewStatus.visibility = View.VISIBLE
         previewStatus.text = "正在连接 ${ch.name}（线路 ${playingStreamIndex + 1}/${ordered.size}）…"
+        if (fullScreenMode) showFullHud()
 
         releasePreviewPlayer()
         main.removeCallbacks(previewTimeoutTask)
@@ -425,7 +628,7 @@ internal class LiveHubScreen(
                     main.removeCallbacks(previewTimeoutTask)
                     previewStatus.visibility = View.GONE
                     LiveHealthCache.put(stream.url, alive = true, latencyMs = 300L)
-                    refreshChannelHealthBadges()
+                    refreshAllHealthBadges()
                 } else if (state == Player.STATE_ENDED) {
                     tryNextPreviewStream("流结束")
                 }
@@ -434,7 +637,7 @@ internal class LiveHubScreen(
             override fun onPlayerError(error: PlaybackException) {
                 main.removeCallbacks(previewTimeoutTask)
                 LiveHealthCache.put(stream.url, alive = false, latencyMs = 9999L)
-                refreshChannelHealthBadges()
+                refreshAllHealthBadges()
                 tryNextPreviewStream(error.errorCodeName)
             }
         })
@@ -448,41 +651,295 @@ internal class LiveHubScreen(
     private fun tryNextPreviewStream(reason: String) {
         if (closed) return
         val ch = groups.getOrNull(playingGroupIndex)?.channels?.getOrNull(playingChannelIndex) ?: return
-        val maxTry = minOf(ch.streams.size, 5)
+        val maxTry = minOf(ch.streams.size, 6)
         if (maxTry > 1 && autoFailoverCount + 1 < maxTry) {
             autoFailoverCount++
             playingStreamIndex = (playingStreamIndex + 1) % ch.streams.size
             playPreviewDirect(resetFailover = false)
         } else {
             previewStatus.visibility = View.VISIBLE
-            previewStatus.text = "${ch.name} 暂时无法连接（$reason），请换台或点「切换直播源」"
+            previewStatus.text = "${ch.name} 暂时无法连接（$reason），请按 ↑↓ 换台或 ←→ 切源"
         }
     }
 
-    private fun stepPreviewStream() {
+    private fun stepChannel(delta: Int) {
+        if (groups.isEmpty()) return
+        val curList = groups[playingGroupIndex].channels
+        var nextCh = playingChannelIndex + delta
+        var nextGroup = playingGroupIndex
+        if (nextCh < 0) {
+            nextGroup = (playingGroupIndex - 1 + groups.size) % groups.size
+            nextCh = groups[nextGroup].channels.lastIndex
+        } else if (nextCh >= curList.size) {
+            nextGroup = (playingGroupIndex + 1) % groups.size
+            nextCh = 0
+        }
+        playingGroupIndex = nextGroup
+        playingChannelIndex = nextCh
+        startChannelWithRace()
+    }
+
+    private fun stepPreviewStream(delta: Int) {
         val ch = groups.getOrNull(playingGroupIndex)?.channels?.getOrNull(playingChannelIndex) ?: return
         if (ch.streams.size <= 1) {
             previewStatus.visibility = View.VISIBLE
             previewStatus.text = "${ch.name} 仅有 1 条线路"
-            main.postDelayed({ if (previewPlayer?.isPlaying == true) previewStatus.visibility = View.GONE }, 2000L)
+            main.postDelayed({ if (previewPlayer?.isPlaying == true) previewStatus.visibility = View.GONE }, 1800L)
             return
         }
-        playingStreamIndex = (playingStreamIndex + 1) % ch.streams.size
+        playingStreamIndex = (playingStreamIndex + delta + ch.streams.size) % ch.streams.size
         autoFailoverCount = 0
         playPreviewDirect(resetFailover = false)
     }
 
-    private fun openFullScreen() {
+    private fun updateCurrentChannelEpg(channelName: String) {
+        val cached = LiveEpgService.peekNowNext(channelName)
+        applyCurrentEpgText(cached)
+        if (cached == null) {
+            LiveEpgService.fetchNowNextAsync(TvBoxEngine.http, channelName) { info ->
+                main.post {
+                    if (closed) return@post
+                    val cur = groups.getOrNull(playingGroupIndex)?.channels?.getOrNull(playingChannelIndex)
+                    if (cur?.name == channelName) {
+                        applyCurrentEpgText(info)
+                    }
+                    refreshDrawerChannelsBadges()
+                }
+            }
+        }
+    }
+
+    private fun applyCurrentEpgText(info: LiveEpgNowNext?) {
+        val line = info?.formatShort().orEmpty()
+        if (line.isNotBlank()) {
+            nowPlayingEpg.text = line
+            nowPlayingEpg.visibility = View.VISIBLE
+            hudEpg.text = line
+            hudEpg.visibility = View.VISIBLE
+        } else {
+            nowPlayingEpg.visibility = View.GONE
+            hudEpg.visibility = View.GONE
+        }
+    }
+
+    private fun showFullHud() {
+        val group = groups.getOrNull(playingGroupIndex) ?: return
+        val ch = group.channels.getOrNull(playingChannelIndex) ?: return
+        hudTitle.text = "${playingChannelIndex + 1}. ${ch.name}"
+        hudSub.text = "${group.name} · 线路 ${playingStreamIndex + 1}/${ch.streams.size}  |  ↑↓换台  ←→切源  确认键节目单  返回缩回小窗"
+        applyCurrentEpgText(LiveEpgService.peekNowNext(ch.name))
+        hudBox.visibility = View.VISIBLE
+        main.removeCallbacks(hideHudTask)
+        main.postDelayed(hideHudTask, 4_200L)
+    }
+
+    // ==================== 全屏左侧双列节目单抽屉（带绿色 ● 可播 + 节目预告） ====================
+
+    private fun openDrawer() {
         if (groups.isEmpty()) return
-        healthChecker.cancelRace()
-        releasePreviewPlayer()
-        launchedFullScreen = true
-        LiveSessionHolder.groups = groups
-        val intent = Intent(activity, LivePlayerActivity::class.java)
-            .putExtra("groupIndex", playingGroupIndex)
-            .putExtra("channelIndex", playingChannelIndex)
-            .putExtra("streamIndex", playingStreamIndex)
-        activity.startActivity(intent)
+        drawerGroupIndex = playingGroupIndex
+        drawer.visibility = View.VISIBLE
+        renderDrawerGroups()
+        renderDrawerChannels(focusCurrent = true)
+        startGroupPrecheck(drawerGroupIndex)
+    }
+
+    private fun closeDrawer() {
+        drawer.visibility = View.GONE
+    }
+
+    private fun renderDrawerGroups() {
+        drawerGroups.removeAllViews()
+        groups.forEachIndexed { idx, g ->
+            val row = TextView(activity).apply {
+                text = "${g.name} (${g.channels.size})"
+                textSize = 13f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                isFocusable = true
+                isClickable = true
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                paintDrawerGroup(this, focused = false, active = idx == drawerGroupIndex)
+                setOnFocusChangeListener { _, focused ->
+                    if (focused && drawerGroupIndex != idx) {
+                        drawerGroupIndex = idx
+                        updateDrawerGroupVisuals()
+                        renderDrawerChannels(focusCurrent = false)
+                        startGroupPrecheck(drawerGroupIndex)
+                    } else {
+                        paintDrawerGroup(this, focused = focused, active = idx == drawerGroupIndex)
+                    }
+                }
+                setOnClickListener {
+                    if (drawerGroupIndex != idx) {
+                        drawerGroupIndex = idx
+                        updateDrawerGroupVisuals()
+                        renderDrawerChannels(focusCurrent = false)
+                        startGroupPrecheck(drawerGroupIndex)
+                    }
+                }
+            }
+            drawerGroups.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        }
+    }
+
+    private fun updateDrawerGroupVisuals() {
+        for (i in 0 until drawerGroups.childCount) {
+            val row = drawerGroups.getChildAt(i) as? TextView ?: continue
+            paintDrawerGroup(row, focused = row.hasFocus(), active = i == drawerGroupIndex)
+        }
+    }
+
+    private fun renderDrawerChannels(focusCurrent: Boolean) {
+        drawerChannels.removeAllViews()
+        val g = groups.getOrNull(drawerGroupIndex) ?: return
+        var targetView: View? = null
+        g.channels.forEachIndexed { idx, ch ->
+            val isPlaying = drawerGroupIndex == playingGroupIndex && idx == playingChannelIndex
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                isFocusable = true
+                isClickable = true
+                setPadding(dp(11), dp(8), dp(11), dp(8))
+            }
+            val topLine = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val nameTv = TextView(activity).apply {
+                textSize = 14f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val healthTv = TextView(activity).apply { textSize = 11f }
+            topLine.addView(nameTv, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+            topLine.addView(healthTv, LinearLayout.LayoutParams(-2, -2))
+
+            val epgTv = TextView(activity).apply {
+                textSize = 11f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            row.addView(topLine, LinearLayout.LayoutParams(-1, -2))
+            row.addView(epgTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+
+            applyDrawerChannelStyle(row, nameTv, healthTv, epgTv, ch, idx, isPlaying, focused = false)
+            row.setOnFocusChangeListener { _, focused ->
+                val active = drawerGroupIndex == playingGroupIndex && idx == playingChannelIndex
+                applyDrawerChannelStyle(row, nameTv, healthTv, epgTv, ch, idx, active, focused)
+                if (focused && LiveEpgService.peekNowNext(ch.name) == null) {
+                    LiveEpgService.fetchNowNextAsync(TvBoxEngine.http, ch.name) {
+                        main.post { if (!closed) refreshDrawerChannelsBadges() }
+                    }
+                }
+            }
+            row.setOnClickListener {
+                playingGroupIndex = drawerGroupIndex
+                playingChannelIndex = idx
+                closeDrawer()
+                startChannelWithRace()
+            }
+            if (isPlaying) targetView = row
+            drawerChannels.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+
+            // 为前 12 个台静默预取节目预告，呼出抽屉一眼看到各台在播什么！
+            if (idx < 12 && LiveEpgService.peekNowNext(ch.name) == null) {
+                LiveEpgService.fetchNowNextAsync(TvBoxEngine.http, ch.name) {
+                    main.post { if (!closed) refreshDrawerChannelsBadges() }
+                }
+            }
+        }
+        if (focusCurrent) {
+            drawerChannels.post { (targetView ?: drawerChannels.getChildAt(0))?.requestFocus() }
+        }
+    }
+
+    private fun refreshDrawerChannelsBadges() {
+        if (drawer.visibility != View.VISIBLE) return
+        val g = groups.getOrNull(drawerGroupIndex) ?: return
+        val count = minOf(drawerChannels.childCount, g.channels.size)
+        for (i in 0 until count) {
+            val row = drawerChannels.getChildAt(i) as? LinearLayout ?: continue
+            val topLine = row.getChildAt(0) as? LinearLayout ?: continue
+            val nameTv = topLine.getChildAt(0) as? TextView ?: continue
+            val healthTv = topLine.getChildAt(1) as? TextView ?: continue
+            val epgTv = row.getChildAt(1) as? TextView ?: continue
+            val active = drawerGroupIndex == playingGroupIndex && i == playingChannelIndex
+            applyDrawerChannelStyle(row, nameTv, healthTv, epgTv, g.channels[i], i, active, focused = row.hasFocus())
+        }
+    }
+
+    private fun applyDrawerChannelStyle(
+        row: LinearLayout,
+        nameTv: TextView,
+        healthTv: TextView,
+        epgTv: TextView,
+        ch: LiveChannel,
+        idx: Int,
+        active: Boolean,
+        focused: Boolean,
+    ) {
+        val health = LiveHealthCache.channelStatus(ch)
+        nameTv.text = (if (active) "▶ " else "") + "${idx + 1}. ${ch.name}"
+        healthTv.text = when {
+            active -> "● 正在播放"
+            health == StreamHealth.ALIVE -> "● 可播 · ${ch.streams.size}线"
+            health == StreamHealth.DEAD -> "× 暂不可用"
+            else -> "${ch.streams.size} 线"
+        }
+        val epgCompact = LiveEpgService.peekNowNext(ch.name)?.formatCompact().orEmpty()
+        if (epgCompact.isNotBlank()) {
+            epgTv.text = epgCompact
+            epgTv.visibility = View.VISIBLE
+        } else {
+            epgTv.visibility = View.GONE
+        }
+        val fill = when {
+            focused -> TvStyle.text
+            active -> TvStyle.raised
+            else -> Color.TRANSPARENT
+        }
+        val ink = when {
+            focused -> TvStyle.background
+            active -> TvStyle.accent
+            else -> TvStyle.text
+        }
+        row.background = TvStyle.shape(
+            activity,
+            fill,
+            border = if (focused) TvStyle.accent else if (active) TvStyle.outline else Color.TRANSPARENT,
+            radius = 8,
+        )
+        nameTv.setTextColor(ink)
+        healthTv.setTextColor(
+            when {
+                focused -> TvStyle.background
+                active || health == StreamHealth.ALIVE -> 0xFF52D17C.toInt()
+                health == StreamHealth.DEAD -> 0xFF7B8494.toInt()
+                else -> TvStyle.muted
+            },
+        )
+        epgTv.setTextColor(
+            when {
+                focused -> 0xFF334155.toInt()
+                else -> 0xFFF3C669.toInt()
+            },
+        )
+    }
+
+    private fun paintDrawerGroup(view: TextView, focused: Boolean, active: Boolean) {
+        val fill = when {
+            focused -> TvStyle.text
+            active -> TvStyle.raised
+            else -> Color.TRANSPARENT
+        }
+        val ink = when {
+            focused -> TvStyle.background
+            active -> TvStyle.accent
+            else -> TvStyle.text
+        }
+        view.background = TvStyle.shape(activity, fill, radius = 8)
+        view.setTextColor(ink)
     }
 
     private fun releasePreviewPlayer() {
@@ -492,7 +949,8 @@ internal class LiveHubScreen(
         previewPlayerView.player = null
     }
 
-    /** 仅在首次加载源时构建分组横栏；之后切换分组只就地刷新选中态，绝不破坏遥控器焦点！ */
+    // ==================== 机顶盒大厅右侧节目单（就地刷新不丢焦点） ====================
+
     private fun renderGroups() {
         groupRow.removeAllViews()
         groups.forEachIndexed { idx, group ->
@@ -501,11 +959,11 @@ internal class LiveHubScreen(
                     browsingGroupIndex = idx
                     updateGroupChipVisuals()
                     renderChannels()
-                    startGroupPrecheck()
+                    startGroupPrecheck(browsingGroupIndex)
                 }
             }
             if (idx == 0) chip.nextFocusLeftId = previewBoxId
-            groupRow.addView(chip, LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+            groupRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
         }
     }
 
@@ -516,7 +974,6 @@ internal class LiveHubScreen(
         }
     }
 
-    /** 仅在切换分组或加载新源时重建频道列表；选台时绝不重建列表，焦点稳停当前频道！ */
     private fun renderChannels() {
         channelList.removeAllViews()
         channelScroll.scrollTo(0, 0)
@@ -525,20 +982,17 @@ internal class LiveHubScreen(
             val row = channelRow(channel, idx) {
                 val isCurrent = browsingGroupIndex == playingGroupIndex && idx == playingChannelIndex
                 if (isCurrent) {
-                    openFullScreen()
+                    enterFullScreen()
                 } else {
                     playingGroupIndex = browsingGroupIndex
                     playingChannelIndex = idx
-                    // 就地更新高亮，绝不 removeAllViews 导致焦点弹回最左边！
                     updateChannelRowVisuals()
                     startChannelWithRace()
                 }
             }
-            // 按 ← 精准落回左侧 16:9 小窗画面，绝不跳回最左侧主导航栏
             row.nextFocusLeftId = previewBoxId
-            channelList.addView(row, LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            channelList.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
-        // 让左侧小窗按 → 精准落回当前频道（或首台）
         val targetRowIdx = if (browsingGroupIndex == playingGroupIndex) playingChannelIndex else 0
         val targetRow = channelList.getChildAt(targetRowIdx) ?: channelList.getChildAt(0)
         if (targetRow != null) {
@@ -547,7 +1001,6 @@ internal class LiveHubScreen(
         }
     }
 
-    /** 就地刷新所有频道行的选中态与可播徽标，不销毁 View、不抢遥控器焦点。 */
     private fun updateChannelRowVisuals() {
         val group = groups.getOrNull(browsingGroupIndex) ?: return
         val count = minOf(channelList.childCount, group.channels.size)
@@ -566,6 +1019,11 @@ internal class LiveHubScreen(
             if (targetRow.id == View.NO_ID) targetRow.id = View.generateViewId()
             previewBox.nextFocusRightId = targetRow.id
         }
+    }
+
+    private fun refreshAllHealthBadges() {
+        updateChannelRowVisuals()
+        refreshDrawerChannelsBadges()
     }
 
     private fun showSourcePicker(anchor: View) {
@@ -587,7 +1045,7 @@ internal class LiveHubScreen(
 
     private fun channelRow(channel: LiveChannel, idx: Int, onClick: () -> Unit): LinearLayout {
         val row = LinearLayout(activity).apply {
-            orientation = HORIZONTAL
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isFocusable = true
             isClickable = true
@@ -598,11 +1056,9 @@ internal class LiveHubScreen(
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        val meta = TextView(activity).apply {
-            textSize = 11f
-        }
-        row.addView(name, LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
-        row.addView(meta, LayoutParams(-2, -2))
+        val meta = TextView(activity).apply { textSize = 11f }
+        row.addView(name, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        row.addView(meta, LinearLayout.LayoutParams(-2, -2))
 
         fun refresh(focused: Boolean) {
             val active = browsingGroupIndex == playingGroupIndex && idx == playingChannelIndex
@@ -713,25 +1169,21 @@ internal class LiveHubScreen(
         else "${src.name}（共 ${total} 台）"
     }
 
-    private fun startGroupPrecheck() {
-        val group = groups.getOrNull(browsingGroupIndex) ?: return
+    private fun startGroupPrecheck(groupIdx: Int) {
+        val group = groups.getOrNull(groupIdx) ?: return
         healthText = "后台测活中…"
         updateSourceLabel()
-        healthChecker.precheckChannels(group.channels, maxChannels = 28) { checked, total, aliveCount ->
+        healthChecker.precheckChannels(group.channels, maxChannels = 30) { checked, total, aliveCount ->
             main.post {
                 if (closed) return@post
                 healthText = if (checked < total) "后台测活 $checked/$total · 可播 $aliveCount"
                 else "已测活 ${aliveCount}/${total} 台秒播"
                 updateSourceLabel()
                 if (checked == total || checked % 3 == 0) {
-                    refreshChannelHealthBadges()
+                    refreshAllHealthBadges()
                 }
             }
         }
-    }
-
-    private fun refreshChannelHealthBadges() {
-        updateChannelRowVisuals()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

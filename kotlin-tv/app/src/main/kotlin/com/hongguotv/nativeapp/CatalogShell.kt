@@ -18,6 +18,7 @@ internal interface HandlesHorizontalKeys
 internal class CatalogShell(context: Context, private val phone: (View) -> Unit = {}, private val navigate: (Int) -> Unit) : LinearLayout(context) {
     val body = LinearLayout(context).apply { orientation = VERTICAL }
     private val rail = LinearLayout(context).apply { orientation = VERTICAL }
+    private lateinit var railScroll: ScrollView
     private val destinations = listOf(0 to "首页", 8 to "随心看", 1 to "找剧", 7 to "搜索", 2 to "排行榜", 3 to "我的", 10 to "影视", 11 to "直播", 9 to "扫码", 6 to "设置")
     private val buttons = mutableListOf<TextView>()
     private var remembered: View? = null
@@ -72,7 +73,7 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
             buttons += button
             rail.addView(button, LayoutParams(-1, dp(if (compact) 26 else 36)).apply { bottomMargin = dp(if (compact) 2 else 5) })
         }
-        val railScroll = ScrollView(context).apply {
+        railScroll = ScrollView(context).apply {
             isFillViewport = true
             isFocusable = false
             isVerticalScrollBarEnabled = false
@@ -81,6 +82,14 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
         addView(railScroll, LayoutParams(dp(112), -1))
         body.setPadding(dp(24), dp(18), dp(24), dp(16))
         addView(body, LayoutParams(0, -1, 1f))
+    }
+
+    /** 直播原地全屏时隐藏左侧导航并去掉内容外边距，绝不 detach 子页面，零重载零卡死。 */
+    fun setImmersiveContent(immersive: Boolean) {
+        if (!::railScroll.isInitialized) return
+        railScroll.visibility = if (immersive) View.GONE else View.VISIBLE
+        if (immersive) body.setPadding(0, 0, 0, 0)
+        else body.setPadding(dp(24), dp(18), dp(24), dp(16))
     }
 
     private fun paintNavigation(button: TextView) {

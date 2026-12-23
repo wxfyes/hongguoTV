@@ -96,6 +96,7 @@ internal class WebSniffer(private val context: Context) {
             wv.stopLoading()
             wv.loadUrl("about:blank")
             wv.clearHistory()
+            wv.clearCache(true)
             wv.removeAllViews()
             wv.destroy()
         }

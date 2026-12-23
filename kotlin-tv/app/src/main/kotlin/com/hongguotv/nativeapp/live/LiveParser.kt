@@ -38,15 +38,28 @@ data class StreamProbeResult(
 )
 
 /**
- * 内存级直播流后台测活缓存（有效期 15 分钟）：
+ * 内存级直播流后台测活缓存（有效期 15 分钟，带条数上限保护）：
  * - 严格校验响应头与首包内容，彻底剔除返回 HTML 报错页/空壳 m3u8 的假 200 死链；
  * - 实测可用线路自动置顶并按响应延迟排序，失效线路沉底跳过。
  */
 internal object LiveHealthCache {
     private const val TTL_MS = 15 * 60 * 1000L
+    private const val MAX_ENTRIES = 1200
     private val cache = ConcurrentHashMap<String, StreamProbeResult>()
 
     fun clear() = cache.clear()
+
+    fun trimExpired() {
+        val now = System.currentTimeMillis()
+        val expiredKeys = cache.entries.filter { now - it.value.checkedAt > TTL_MS }.map { it.key }
+        expiredKeys.forEach { cache.remove(it) }
+        if (cache.size > MAX_ENTRIES) {
+            val sorted = cache.entries.sortedBy { it.value.checkedAt }
+            for (i in 0 until (cache.size - MAX_ENTRIES / 2)) {
+                cache.remove(sorted[i].key)
+            }
+        }
+    }
 
     fun get(url: String, now: Long = System.currentTimeMillis()): StreamProbeResult? {
         val entry = cache[url] ?: return null
@@ -58,6 +71,7 @@ internal object LiveHealthCache {
     }
 
     fun put(url: String, alive: Boolean, latencyMs: Long) {
+        if (cache.size > MAX_ENTRIES) trimExpired()
         cache[url] = StreamProbeResult(
             status = if (alive) StreamHealth.ALIVE else StreamHealth.DEAD,
             latencyMs = latencyMs,
@@ -141,7 +155,6 @@ internal object LiveHealthCache {
 
     internal fun isValidMediaPrefix(buf: ByteArray, length: Int, contentType: String, url: String): Boolean {
         if (length <= 0) return false
-        // MPEG-TS 同步字节 0x47 或 FLV 魔数 'FLV' 直接放行
         if (buf[0] == 0x47.toByte()) return true
         if (length >= 3 && buf[0] == 'F'.code.toByte() && buf[1] == 'L'.code.toByte() && buf[2] == 'V'.code.toByte()) return true
         val sample = String(buf, 0, length, Charsets.ISO_8859_1).trimStart()
@@ -157,13 +170,12 @@ internal object LiveHealthCache {
                 sample.contains("http://", true) ||
                 sample.contains("https://", true)
         }
-        // 其他二进制视频流至少读出有效载荷
         return length >= 32
     }
 }
 
 /**
- * 高速并发测活与换台竞速引擎（6 线程）：
+ * 高速并发测活与换台竞速引擎：
  * - 换台竞速 `raceBestStreamAsync`：并发探测一个台的多条候选线路，谁最先通过真流校验（0.2~1s）立刻秒播！
  * - 后台批量预检 `precheckChannels`：静默并发测活当前分组热门频道并点亮「● 可播」绿标。
  */
@@ -186,15 +198,9 @@ internal class LiveHealthChecker(baseHttp: OkHttpClient) {
     private val bgGeneration = AtomicInteger(0)
     private val closed = AtomicBoolean(false)
 
-    /**
-     * 换台并发竞速：
-     * - 已有已知 ALIVE 线路时 0ms 直接返回最快那条；
-     * - 否则同时并发探测最多 4 条未测线路，第一条真正吐出有效媒体流的线路瞬间胜出回调！
-     */
     fun raceBestStreamAsync(channel: LiveChannel, onResolved: (bestStream: LiveStream, orderedIndex: Int, verifiedAlive: Boolean) -> Unit) {
         val ordered = LiveHealthCache.orderedStreams(channel.streams)
-        if (ordered.isEmpty()) return
-        if (closed.get()) return
+        if (ordered.isEmpty() || closed.get()) return
         val first = ordered.first()
         if (LiveHealthCache.get(first.url)?.status == StreamHealth.ALIVE || ordered.size == 1) {
             onResolved(first, 0, LiveHealthCache.get(first.url)?.status == StreamHealth.ALIVE)
@@ -202,7 +208,7 @@ internal class LiveHealthChecker(baseHttp: OkHttpClient) {
         }
 
         val ticket = raceGeneration.incrementAndGet()
-        val candidates = ordered.filter { LiveHealthCache.get(it.url)?.status != StreamHealth.DEAD }.take(4)
+        val candidates = ordered.filter { LiveHealthCache.get(it.url)?.status != StreamHealth.DEAD }.take(5)
         if (candidates.isEmpty()) {
             onResolved(first, 0, false)
             return
@@ -227,10 +233,9 @@ internal class LiveHealthChecker(baseHttp: OkHttpClient) {
         }
     }
 
-    /** 后台批量预检当前分组前 maxChannels 个频道（每台并发/快速挑首条活线即止，极省流量）。 */
     fun precheckChannels(
         channels: List<LiveChannel>,
-        maxChannels: Int = 28,
+        maxChannels: Int = 30,
         onProgress: (checked: Int, total: Int, aliveCount: Int) -> Unit,
     ) {
         if (closed.get()) return
@@ -283,7 +288,6 @@ internal class LiveHealthChecker(baseHttp: OkHttpClient) {
 object LiveParser {
     const val AGGREGATE_SOURCE_URL = "builtin://aggregate_ipv4"
 
-    // 经国内直连实测筛选：高活官方直连优先，走高速代理并发拉取，彻底淘汰慢源与低活死链源
     private const val ZWC_ALIVE_URL = "https://gh-proxy.org/https://raw.githubusercontent.com/zwc456baby/iptv_alive/master/live.txt"
     private const val VBSKYCN_IPV4_URL = "https://gh-proxy.org/https://raw.githubusercontent.com/vbskycn/iptv/master/tv/iptv4.txt"
     private const val JIANDAN_LITE_URL = "https://gh-proxy.org/https://raw.githubusercontent.com/jiandantv/IPTV2026/main/live_lite.txt"
@@ -293,7 +297,7 @@ object LiveParser {
     private const val FANMINGMING_IPV6_URL = "https://gh-proxy.org/https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/ipv6.m3u"
 
     val DEFAULT_PRIMARY_SOURCES = listOf(
-        TvBoxLiveSource("精选多源并发聚合（竞速秒播推荐）", AGGREGATE_SOURCE_URL),
+        TvBoxLiveSource("全网智能大聚合（央卫齐全·竞速秒播）", AGGREGATE_SOURCE_URL),
         TvBoxLiveSource("Zwc 官方直连超稳源（92%高活）", ZWC_ALIVE_URL),
         TvBoxLiveSource("Vbskycn 国内 IPv4（全频道）", VBSKYCN_IPV4_URL),
         TvBoxLiveSource("IPTV2026 精简多线 IPv4", JIANDAN_LITE_URL),
@@ -307,6 +311,40 @@ object LiveParser {
     private val tvgNameRegex = Regex("""tvg-name\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
     private val skipGroupKeywords = listOf("更新时间", "关于", "公告", "说明", "免责")
     private val privateHostRegex = Regex("""^https?://(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)""", RegexOption.IGNORE_CASE)
+
+    private val cctvNames = mapOf(
+        "CCTV1" to "CCTV-1 综合",
+        "CCTV2" to "CCTV-2 财经",
+        "CCTV3" to "CCTV-3 综艺",
+        "CCTV4" to "CCTV-4 中文国际",
+        "CCTV5" to "CCTV-5 体育",
+        "CCTV5+" to "CCTV-5+ 体育赛事",
+        "CCTV6" to "CCTV-6 电影",
+        "CCTV7" to "CCTV-7 国防军事",
+        "CCTV8" to "CCTV-8 电视剧",
+        "CCTV9" to "CCTV-9 纪录",
+        "CCTV10" to "CCTV-10 科教",
+        "CCTV11" to "CCTV-11 戏曲",
+        "CCTV12" to "CCTV-12 社会与法",
+        "CCTV13" to "CCTV-13 新闻",
+        "CCTV14" to "CCTV-14 少儿",
+        "CCTV15" to "CCTV-15 音乐",
+        "CCTV16" to "CCTV-16 奥林匹克",
+        "CCTV17" to "CCTV-17 农业农村",
+        "CCTV4K" to "CCTV-4K 超高清",
+        "CCTV8K" to "CCTV-8K 超高清",
+    )
+
+    private val topWeishiOrder = listOf(
+        "湖南卫视", "浙江卫视", "江苏卫视", "东方卫视", "北京卫视",
+        "深圳卫视", "广东卫视", "山东卫视", "安徽卫视", "四川卫视",
+        "天津卫视", "河南卫视", "湖北卫视", "辽宁卫视", "黑龙江卫视",
+        "重庆卫视", "江西卫视", "东南卫视", "云南卫视", "贵州卫视",
+        "广西卫视", "河北卫视", "山西卫视", "陕西卫视", "吉林卫视",
+    )
+
+    private val hkMacauKeywords = listOf("凤凰", "翡翠", "明珠", "澳视", "澳亚", "星空", "华娱", "香港", "澳门", "TVB", "Viu", "莲花")
+    private val movieLoopKeywords = listOf("CHC", "NewTV", "iHOT", "轮播", "影院", "剧场", "电影", "少儿", "动漫", "求索", "纪实")
 
     fun fetch(http: OkHttpClient, source: TvBoxLiveSource): List<LiveGroup> {
         if (source.url == AGGREGATE_SOURCE_URL) {
@@ -334,11 +372,10 @@ object LiveParser {
     }
 
     /**
-     * 4 路并发高速聚合（总耗时由最快源决定，最多 4.5 秒）：
-     * - Zwc 官方直连（92%高活）线路绝对置顶；
-     * - Vbskycn 清晰央视/卫视分组作为主骨架；
-     * - IPTV2026 + Guovin 同名台多线补全热备（每台保留最多 10 条精选 IPv4 线路），
-     *   配合换台 4 线并发竞速，几乎所有主流频道 1 秒内秒播！
+     * 5 路并发真·全量智能大聚合（绝不再漏 CCTV-1/2/3 或任何热门卫视！）：
+     * - 并行拉取 Zwc(92%官方高活) + Vbskycn + IPTV2026 + Guovin + IPTV-Org CN；
+     * - 对全部源做并集归一化合并，无论哪个源有 CCTV-1/2/3/5/6/8 或湖南/浙江卫视，全部自动归入同一频道并汇聚所有可用热备线（每台最多 12 条）；
+     * - 自动归类为「央视频道 → 卫视频道 → 港澳国际 → 影视轮播 → 地方频道 → 其他频道」，央视按 1~17 编号严整排序！
      */
     private fun fetchAggregatedIpv4(http: OkHttpClient): List<LiveGroup> {
         val fastHttp = http.newBuilder()
@@ -346,7 +383,7 @@ object LiveParser {
             .readTimeout(4, TimeUnit.SECONDS)
             .callTimeout(4500, TimeUnit.MILLISECONDS)
             .build()
-        val pool = Executors.newFixedThreadPool(4) { r ->
+        val pool = Executors.newFixedThreadPool(5) { r ->
             Thread(r, "hongguotv-live-fetch").apply { isDaemon = true }
         }
         try {
@@ -354,61 +391,112 @@ object LiveParser {
             val fVbs = pool.submit(Callable { runCatching { fetchSingleFast(fastHttp, VBSKYCN_IPV4_URL) }.getOrNull() })
             val fJian = pool.submit(Callable { runCatching { fetchSingleFast(fastHttp, JIANDAN_LITE_URL) }.getOrNull() })
             val fGuo = pool.submit(Callable { runCatching { fetchSingleFast(fastHttp, GUOVIN_IPV4_URL) }.getOrNull() })
+            val fOrg = pool.submit(Callable { runCatching { fetchSingleFast(fastHttp, IPTV_ORG_CN_URL) }.getOrNull() })
 
             val zwc = runCatching { fZwc.get(5, TimeUnit.SECONDS) }.getOrNull()
             val vbs = runCatching { fVbs.get(5, TimeUnit.SECONDS) }.getOrNull()
                 ?: runCatching { fetchSingleFast(fastHttp, ZBDS_DIRECT_URL) }.getOrNull()
             val jian = runCatching { fJian.get(5, TimeUnit.SECONDS) }.getOrNull()
             val guo = runCatching { fGuo.get(5, TimeUnit.SECONDS) }.getOrNull()
+            val org = runCatching { fOrg.get(5, TimeUnit.SECONDS) }.getOrNull()
 
-            val primary = vbs ?: jian ?: guo ?: zwc
-                ?: throw IOException("国内聚合直播源拉取失败，请检查网络或切换单个直播源")
-
-            // 高活官方直连源 zwc 放最优先池，其余源作为热备补充池
-            val priorityByNorm = LinkedHashMap<String, MutableList<LiveStream>>()
-            if (zwc != null && zwc !== primary) {
-                for (g in zwc) {
-                    for (ch in g.channels) {
-                        val norm = normalizeChannelKey(ch.name)
-                        if (norm.isNotEmpty()) {
-                            val bucket = priorityByNorm.getOrPut(norm) { mutableListOf() }
-                            ch.streams.forEach { bucket.addDistinct(it) }
-                        }
-                    }
-                }
+            // 按源质量从高到低依次并入，确保 Zwc 官方直连线始终排最前面
+            val allSources = listOfNotNull(zwc, vbs, jian, guo, org)
+            if (allSources.isEmpty()) {
+                throw IOException("国内聚合直播源拉取失败，请检查网络或切换单个直播源")
             }
-
-            val backupByNorm = LinkedHashMap<String, MutableList<LiveStream>>()
-            for (srcGroups in listOfNotNull(jian, guo)) {
-                if (srcGroups === primary) continue
-                for (g in srcGroups) {
-                    for (ch in g.channels) {
-                        val norm = normalizeChannelKey(ch.name)
-                        if (norm.isNotEmpty()) {
-                            val bucket = backupByNorm.getOrPut(norm) { mutableListOf() }
-                            ch.streams.take(4).forEach { bucket.addDistinct(it) }
-                        }
-                    }
-                }
-            }
-
-            return primary.map { g ->
-                val merged = g.channels.map { ch ->
-                    val norm = normalizeChannelKey(ch.name)
-                    val combined = mutableListOf<LiveStream>()
-                    // 1. 先塞入官方直连高活线（92% 存活）
-                    priorityByNorm[norm].orEmpty().forEach { combined.addDistinct(it) }
-                    // 2. 再塞入主骨架线路
-                    ch.streams.forEach { if (combined.size < 10) combined.addDistinct(it) }
-                    // 3. 最后补齐多源热备线路
-                    backupByNorm[norm].orEmpty().forEach { if (combined.size < 10) combined.addDistinct(it) }
-                    ch.copy(streams = sortStreamsForAndroidTv(combined))
-                }
-                g.copy(channels = merged)
-            }
+            return mergeAllSourcesSmart(allSources)
         } finally {
             pool.shutdownNow()
         }
+    }
+
+    /** 将多个直播源做全量频道并集合并 + 智能标准分类与排序（供线上聚合与单测共用）。 */
+    internal fun mergeAllSourcesSmart(sourceLists: List<List<LiveGroup>>): List<LiveGroup> {
+        data class MergedBucket(
+            val normKey: String,
+            var displayName: String,
+            var category: String,
+            val streams: MutableList<LiveStream> = mutableListOf(),
+        )
+
+        val buckets = LinkedHashMap<String, MergedBucket>()
+        for (srcGroups in sourceLists) {
+            for (g in srcGroups) {
+                for (ch in g.channels) {
+                    val norm = normalizeChannelKey(ch.name)
+                    if (norm.isEmpty()) continue
+                    val category = classifyChannel(norm, ch.name, g.name)
+                    val display = canonicalDisplayName(norm, ch.name)
+                    val existing = buckets[norm]
+                    if (existing == null) {
+                        val b = MergedBucket(norm, display, category)
+                        ch.streams.take(6).forEach { if (b.streams.size < 12) b.streams.addDistinct(it) }
+                        if (b.streams.isNotEmpty()) buckets[norm] = b
+                    } else {
+                        // 优先采用更标准的名称与分类
+                        if (existing.category == "其他频道" && category != "其他频道") {
+                            existing.category = category
+                        }
+                        if (cctvNames.containsKey(norm)) {
+                            existing.displayName = cctvNames[norm]!!
+                        }
+                        ch.streams.take(5).forEach { if (existing.streams.size < 12) existing.streams.addDistinct(it) }
+                    }
+                }
+            }
+        }
+
+        val groupOrder = listOf("央视频道", "卫视频道", "港澳国际", "影视轮播", "地方频道", "其他频道")
+        val byCat = LinkedHashMap<String, MutableList<MergedBucket>>()
+        groupOrder.forEach { byCat[it] = mutableListOf() }
+        buckets.values.forEach { b ->
+            byCat.getOrPut(b.category) { mutableListOf() }.add(b)
+        }
+
+        val result = mutableListOf<LiveGroup>()
+        for ((catName, list) in byCat) {
+            if (list.isEmpty()) continue
+            val sorted = when (catName) {
+                "央视频道" -> list.sortedWith(compareBy<MergedBucket> { cctvSortRank(it.normKey) }.thenBy { it.displayName })
+                "卫视频道" -> list.sortedWith(
+                    compareBy<MergedBucket> { b ->
+                        val idx = topWeishiOrder.indexOfFirst { b.displayName.contains(it) || b.normKey.contains(it) }
+                        if (idx >= 0) idx else 999
+                    }.thenByDescending { it.streams.size }.thenBy { it.displayName },
+                )
+                else -> list.sortedWith(compareByDescending<MergedBucket> { it.streams.size }.thenBy { it.displayName })
+            }
+            val channels = sorted.map { b ->
+                LiveChannel(b.displayName, catName, sortStreamsForAndroidTv(b.streams))
+            }
+            result += LiveGroup(catName, channels)
+        }
+        return result
+    }
+
+    private fun classifyChannel(norm: String, rawName: String, origGroup: String): String {
+        val up = rawName.uppercase()
+        if (norm.startsWith("CCTV") || up.contains("CGTN") || origGroup.contains("央视")) return "央视频道"
+        if (rawName.contains("卫视") || norm.contains("卫视")) return "卫视频道"
+        if (hkMacauKeywords.any { rawName.contains(it, ignoreCase = true) } || origGroup.contains("港澳") || origGroup.contains("国际")) return "港澳国际"
+        if (movieLoopKeywords.any { rawName.contains(it, ignoreCase = true) } || origGroup.contains("轮播") || origGroup.contains("影视") || origGroup.contains("电影")) return "影视轮播"
+        if (origGroup.contains("地方") || origGroup.contains("省") || rawName.contains("新闻") || rawName.contains("都市") || rawName.contains("经济") || rawName.contains("公共")) return "地方频道"
+        return "其他频道"
+    }
+
+    private fun canonicalDisplayName(norm: String, rawName: String): String {
+        cctvNames[norm]?.let { return it }
+        return rawName.trim()
+    }
+
+    private fun cctvSortRank(norm: String): Int {
+        if (norm == "CCTV5+") return 55
+        if (norm == "CCTV4K") return 400
+        if (norm == "CCTV8K") return 401
+        val m = Regex("^CCTV(\\d+)$").matchEntire(norm)
+        if (m != null) return (m.groupValues[1].toIntOrNull() ?: 99) * 10
+        return 900
     }
 
     private fun fetchSingleFast(http: OkHttpClient, url: String): List<LiveGroup> {
@@ -426,19 +514,29 @@ object LiveParser {
     }
 
     internal fun normalizeChannelKey(name: String): String {
-        val clean = name.uppercase()
+        val up = name.uppercase()
             .replace("高清", "")
             .replace("超清", "")
+            .replace("标清", "")
             .replace("HD", "")
-            .replace("4K", "")
-            .replace("综合", "")
+            .replace("FHD", "")
             .replace(" ", "")
             .replace("-", "")
             .replace("_", "")
             .trim()
-        val cctvMatch = Regex("^CCTV0*([0-9]+\\+?)$").matchEntire(clean)
-        if (cctvMatch != null) return "CCTV${cctvMatch.groupValues[1]}"
-        return clean
+        // 先匹配 CCTV 数字频道（例如 CCTV-1 综合 / CCTV01综合 / CCTV-5+ 体育赛事 / CCTV13新闻）
+        val cctv5Plus = Regex("^CCTV0*5\\+.*$").matchEntire(up)
+        if (cctv5Plus != null) return "CCTV5+"
+        val cctv4k = Regex("^CCTV4K.*$").matchEntire(up)
+        if (cctv4k != null) return "CCTV4K"
+        val cctv8k = Regex("^CCTV8K.*$").matchEntire(up)
+        if (cctv8k != null) return "CCTV8K"
+        val cctvNum = Regex("^CCTV0*([1-9][0-9]?)(?:[^0-9+].*)?$").matchEntire(up)
+        if (cctvNum != null) return "CCTV${cctvNum.groupValues[1]}"
+        return up
+            .replace("4K", "")
+            .replace("综合", "")
+            .trim()
     }
 
     fun parse(raw: String, defaultUa: String = ""): List<LiveGroup> {
@@ -528,7 +626,6 @@ object LiveParser {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true) &&
             !url.startsWith("rtmp://", true) && !url.startsWith("rtsp://", true)
         ) return null
-        // 过滤明显不可达的局域网/运营商内网地址，避免浪费测活与连接超时
         if (privateHostRegex.containsMatchIn(url)) return null
         val headers = LinkedHashMap<String, String>()
         if (defaultUa.isNotBlank()) headers["User-Agent"] = defaultUa
@@ -574,7 +671,7 @@ object LiveParser {
         }
 }
 
-/** 跨 Activity 共享当前已解析的直播频道列表与最近播放索引，支持切回 Tab 零延迟秒开。 */
+/** 跨页面共享当前已解析的直播频道列表与最近播放索引，切回 Tab 零延迟秒开。 */
 internal object LiveSessionHolder {
     @Volatile var sourceUrl: String = ""
     @Volatile var sourceName: String = ""

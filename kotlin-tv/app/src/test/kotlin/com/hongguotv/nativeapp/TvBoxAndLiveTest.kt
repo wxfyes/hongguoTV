@@ -1,6 +1,8 @@
 package com.hongguotv.nativeapp
 
 import com.hongguotv.nativeapp.live.LiveChannel
+import com.hongguotv.nativeapp.live.LiveEpgService
+import com.hongguotv.nativeapp.live.LiveGroup
 import com.hongguotv.nativeapp.live.LiveHealthCache
 import com.hongguotv.nativeapp.live.LiveParser
 import com.hongguotv.nativeapp.live.LiveStream
@@ -129,5 +131,49 @@ class TvBoxAndLiveTest {
         // 过滤局域网私有 IP
         val filtered = LiveParser.parse("央视,#genre#\nCCTV1,http://192.168.1.10/1.m3u8#http://10.0.0.2/2.m3u8#http://ali.example.com/ok.m3u8")
         assertEquals(listOf("http://ali.example.com/ok.m3u8"), filtered.single().channels.single().streams.map { it.url })
+    }
+
+    @Test
+    fun smartAggregatesAllSourcesWithoutMissingCctvAndParsesEpg() {
+        val srcA = listOf(
+            LiveGroup("综合", listOf(
+                LiveChannel("CCTV-5 体育高清", "综合", listOf(LiveStream("http://a.example.com/cctv5.m3u8"))),
+                LiveChannel("浙江卫视", "综合", listOf(LiveStream("http://a.example.com/zj.m3u8"))),
+            )),
+        )
+        val srcB = listOf(
+            LiveGroup("央视", listOf(
+                LiveChannel("CCTV1", "央视", listOf(LiveStream("http://b.example.com/cctv1.m3u8"))),
+                LiveChannel("CCTV-02 财经", "央视", listOf(LiveStream("http://b.example.com/cctv2.m3u8"))),
+                LiveChannel("CCTV3", "央视", listOf(LiveStream("http://b.example.com/cctv3.m3u8"))),
+                LiveChannel("CCTV5", "央视", listOf(LiveStream("http://b.example.com/cctv5_bak.m3u8"))),
+            )),
+            LiveGroup("卫视", listOf(
+                LiveChannel("湖南卫视", "卫视", listOf(LiveStream("http://b.example.com/hn.m3u8"))),
+            )),
+        )
+        val merged = LiveParser.mergeAllSourcesSmart(listOf(srcA, srcB))
+        assertEquals("央视频道", merged[0].name)
+        assertEquals(
+            listOf("CCTV-1 综合", "CCTV-2 财经", "CCTV-3 综艺", "CCTV-5 体育"),
+            merged[0].channels.map { it.name },
+        )
+        // CCTV-5 合并了 srcA 和 srcB 两条线路，且 srcA 优排在前
+        assertEquals(
+            listOf("http://a.example.com/cctv5.m3u8", "http://b.example.com/cctv5_bak.m3u8"),
+            merged[0].channels[3].streams.map { it.url },
+        )
+        assertEquals("卫视频道", merged[1].name)
+        assertEquals(listOf("湖南卫视", "浙江卫视"), merged[1].channels.map { it.name })
+
+        // EPG DIYP JSON 解析 + 去水印 + 当前/下档节目定位
+        val epgJson = """{"channel_name":"CCTV-1综合","date":"2026-12-23","epg_data":[{"start":"12:00","end":"12:30","title":"新闻30分 --免费使用"},{"start":"12:30","end":"13:00","title":"今日说法"}]}"""
+        val programs = LiveEpgService.parseDiypJson(epgJson)
+        assertEquals(2, programs.size)
+        assertEquals("新闻30分", programs[0].title)
+        val nowNext = LiveEpgService.resolveNowNext(programs, nowMinutes = 12 * 60 + 15)
+        assertEquals("新闻30分", nowNext?.current?.title)
+        assertEquals("今日说法", nowNext?.next?.title)
+        assertEquals("CCTV1", LiveEpgService.epgQueryName("CCTV-1 综合"))
     }
 }
