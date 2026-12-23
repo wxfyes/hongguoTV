@@ -160,7 +160,9 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
                     .findNextFocus(body, focused, direction)
                     ?.takeIf { it !== focused && inContent(it) }
                 if (contentTarget != null) contentTarget.requestFocus()
-                else if (direction == FOCUS_UP) navigation[selectedDestination].requestFocus()
+                else if (direction == FOCUS_UP && selectedDestination != 10 && selectedDestination != 11) {
+                    navigation[selectedDestination].requestFocus()
+                }
                 return true
             }
         }

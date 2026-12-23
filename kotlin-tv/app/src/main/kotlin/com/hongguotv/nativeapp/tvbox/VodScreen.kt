@@ -237,6 +237,13 @@ internal class VodScreen(
         if (items.isEmpty()) statusText.text = "该站点首页暂无片单，请点上方分类或切换其他站点"
         renderCategories()
         renderGrid()
+        // 加载完片单后若焦点不在影视内容区内（例如从左栏刚切入或切站重建），焦点直接落回首张海报或顶部按钮
+        if (!hasFocus()) {
+            post {
+                val firstCard = (gridContainer.getChildAt(0) as? LinearLayout)?.getChildAt(0)
+                (firstCard ?: firstFocusable).requestFocus()
+            }
+        }
     }
 
     private fun loadCategory(tid: String, pageNum: Int) {
@@ -248,7 +255,8 @@ internal class VodScreen(
             selectedCategoryId = tid
             items = emptyList()
             gridContainer.removeAllViews()
-            renderCategories()
+            // 仅就地刷新分类按钮选中态，绝不 removeAllViews 导致焦点弹回左侧导航栏！
+            updateCategoryChipVisuals()
         }
         statusText.visibility = View.VISIBLE
         statusText.text = if (pageNum == 1) "正在加载分类片单…" else "正在加载第 $pageNum 页…"
@@ -336,16 +344,40 @@ internal class VodScreen(
 
     private fun renderCategories() {
         categoryRow.removeAllViews()
-        val recommendChip = pill("推荐", selected = selectedCategoryId.isEmpty()) {
+        val recommendChip = categoryChip("推荐", "") {
             if (selectedCategoryId.isNotEmpty()) loadCategory("", 1)
         }
         categoryRow.addView(recommendChip, LayoutParams(-2, -2).apply { rightMargin = dp(8) })
         categories.forEach { cat ->
-            val selected = selectedCategoryId == cat.id
-            val chip = pill(cat.name, selected = selected) {
+            val chip = categoryChip(cat.name, cat.id) {
                 if (selectedCategoryId != cat.id) loadCategory(cat.id, 1)
             }
             categoryRow.addView(chip, LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        }
+    }
+
+    private fun updateCategoryChipVisuals() {
+        for (i in 0 until categoryRow.childCount) {
+            val chip = categoryRow.getChildAt(i) as? TextView ?: continue
+            val cid = chip.tag as? String ?: continue
+            paintPill(chip, focused = chip.hasFocus(), selected = selectedCategoryId == cid, accent = false)
+        }
+    }
+
+    private fun categoryChip(label: String, catId: String, onClick: () -> Unit): TextView {
+        return TextView(activity).apply {
+            tag = catId
+            text = label
+            textSize = 13f
+            maxLines = 1
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(13), dp(7), dp(13), dp(7))
+            paintPill(this, focused = false, selected = selectedCategoryId == catId, accent = false)
+            setOnFocusChangeListener { _, focused ->
+                paintPill(this, focused = focused, selected = selectedCategoryId == catId, accent = false)
+            }
+            setOnClickListener { onClick() }
         }
     }
 
@@ -544,26 +576,29 @@ internal class VodScreen(
             isFocusable = true
             isClickable = true
             setPadding(dp(13), dp(7), dp(13), dp(7))
-            fun paint(focused: Boolean) {
-                val fill = when {
-                    focused -> TvStyle.text
-                    accent -> TvStyle.accent
-                    selected -> TvStyle.raised
-                    else -> TvStyle.surface
-                }
-                val ink = when {
-                    focused -> TvStyle.background
-                    accent -> Color.WHITE
-                    selected -> TvStyle.accent
-                    else -> TvStyle.text
-                }
-                background = TvStyle.shape(activity, fill, border = if (selected) TvStyle.accent else TvStyle.outline, radius = 10)
-                setTextColor(ink)
+            paintPill(this, focused = false, selected = selected, accent = accent)
+            setOnFocusChangeListener { _, focused ->
+                paintPill(this, focused = focused, selected = selected, accent = accent)
             }
-            paint(false)
-            setOnFocusChangeListener { _, focused -> paint(focused) }
             setOnClickListener { onClick(this) }
         }
+    }
+
+    private fun paintPill(view: TextView, focused: Boolean, selected: Boolean, accent: Boolean) {
+        val fill = when {
+            focused -> TvStyle.text
+            accent -> TvStyle.accent
+            selected -> TvStyle.raised
+            else -> TvStyle.surface
+        }
+        val ink = when {
+            focused -> TvStyle.background
+            accent -> Color.WHITE
+            selected -> TvStyle.accent
+            else -> TvStyle.text
+        }
+        view.background = TvStyle.shape(activity, fill, border = if (selected) TvStyle.accent else TvStyle.outline, radius = 10)
+        view.setTextColor(ink)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()

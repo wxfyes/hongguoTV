@@ -1223,8 +1223,8 @@ class MainActivity : Activity() {
             val vod = VodScreen(this, tvTools, ::loadCover) { anchor -> phoneConsole.show(anchor) }
             vodScreen = vod
             container.addView(vod, lp(-1, 0).apply { weight = 1f })
-            if (focusNav) nav[10].requestFocus()
-            vod.start(focusNav)
+            // 选中进入「影视」后，焦点直接落进影视内容区，不再留在左侧导航
+            vod.start(focusNav = false)
             return
         }
         if (tab == 11) {
@@ -1237,8 +1237,8 @@ class MainActivity : Activity() {
             )
             liveHubScreen = live
             container.addView(live, lp(-1, 0).apply { weight = 1f })
-            if (focusNav) nav[11].requestFocus()
-            live.start(focusNav)
+            // 选中进入「直播」后，焦点直接落进直播内容区，不再留在左侧导航
+            live.start(focusNav = false)
             return
         }
         if (tab == 6) {

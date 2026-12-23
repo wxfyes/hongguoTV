@@ -209,7 +209,16 @@ internal class TvBoxJarLoader(
     private fun registerStaticProxy(jarKey: String, loader: DexClassLoader) {
         runCatching {
             val proxyClass = loader.loadClass("com.github.catvod.spider.Proxy")
+            val activePort = com.github.catvod.Proxy.getPort()
+            if (activePort > 0) {
+                runCatching {
+                    val field = proxyClass.getDeclaredField("port")
+                    field.isAccessible = true
+                    field.setInt(null, activePort)
+                }
+            }
             runCatching { proxyClass.getMethod("init").invoke(null) }
+            runCatching { proxyClass.getMethod("adjustPort").invoke(null) }
             val method = proxyClass.getMethod("proxy", Map::class.java)
             proxyMethods[jarKey] = method
         }

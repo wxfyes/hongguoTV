@@ -9,7 +9,10 @@ import com.hongguotv.nativeapp.live.LiveParser
 import com.hongguotv.nativeapp.live.LiveStream
 import com.hongguotv.nativeapp.live.StreamHealth
 import com.hongguotv.nativeapp.tvbox.TvBoxConfigLoader
+import com.hongguotv.nativeapp.tvbox.TvBoxLocalProxy
 import com.hongguotv.nativeapp.tvbox.TvBoxSiteClient
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -225,5 +228,19 @@ class TvBoxAndLiveTest {
         assertEquals("https://site.com/", sanitized["Referer"])
         assertFalse(sanitized.containsKey("非法键"))
         assertFalse(sanitized.containsKey("Empty"))
+
+        // 端到端验证本地代理绑定 9978..9999 端口、响应 /proxy?do=ck -> "ok" 及修复 127.0.0.1:-1
+        TvBoxLocalProxy { null }.use { localProxy ->
+            assertTrue("Expected port in 9978..9999, got ${localProxy.port}", localProxy.port in 9978..9999)
+            assertEquals(localProxy.port, Proxy.getPort())
+            val resp = OkHttpClient().newCall(
+                Request.Builder().url("http://127.0.0.1:${localProxy.port}/proxy?do=ck").get().build(),
+            ).execute().use { it.body?.string().orEmpty() }
+            assertEquals("ok", resp)
+            assertEquals(
+                "http://127.0.0.1:${localProxy.port}/proxy?do=m3u8&id=1",
+                TvBoxSiteClient.rewriteProxyUrlIfNeeded("http://127.0.0.1:-1/proxy?do=m3u8&id=1"),
+            )
+        }
     }
 }

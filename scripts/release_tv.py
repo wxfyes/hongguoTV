@@ -16,8 +16,8 @@ PACKAGE = 'com.family.hongguotv'
 CERTIFICATE = 'ea9880a38d9c75eb88f074b2bddf82a9d63509798504930366485489be226b22'
 ROOT = Path(__file__).resolve().parents[1]
 NOTES = (
-    '- 彻底修复韩迷、光影、糯米、热播、文采等影视站统一报 ERROR_CODE_FAILED_RUNTIME_CHECK 无法播放的问题：为 OkHttpDataSource 补齐 DefaultDataSource 包装以兼容爬虫生成的 file:// 本地去广告流与 data: 内联流。\n'
-    '- 新增 HTTP 请求头严格清洗（剔除导致 OkHttp 抛异常的中文/换行/非法字符），补齐 HLS MIME 识别与 DASH 支持，并在异常提示中附带精确底层原因方便诊断。'
+    '- 彻底修复热播、文采、糯米、光影、韩迷等饭太硬去广告影视源报 Malformed URL 无法播放的根本原因：本地回环代理 100% 对齐 FongMi/OK影视 协议，改用标准 9978~9999 端口段并支持 /proxy?do=ck 返回 ok 探活，彻底消除爬虫找不到端口拼出 127.0.0.1:-1 的问题。\n'
+    '- 优化影视与直播遥控器焦点流：从左侧导航选中进入「影视」或「直播」后焦点直接落入内容区，切影视分类就地更新高亮不丢焦点，顶部按 ↑ 不再意外弹回左侧导航栏。'
 )
 
 

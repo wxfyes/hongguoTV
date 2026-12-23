@@ -286,10 +286,22 @@ internal class TvBoxSiteClient(
         }
 
         internal fun rewriteProxyUrlIfNeeded(url: String): String {
-            if (!url.startsWith("proxy://", ignoreCase = true)) return url
-            val query = url.substring("proxy://".length).trimStart('?', '/')
-            val base = Proxy.getUrl(true)
-            return if (query.isEmpty()) base else "$base?$query"
+            val trimmed = url.trim()
+            if (trimmed.startsWith("proxy://", ignoreCase = true)) {
+                val query = trimmed.substring("proxy://".length).trimStart('?', '/')
+                val base = Proxy.getUrl(true)
+                return if (query.isEmpty()) base else "$base?$query"
+            }
+            // 兜底：若加密爬虫内部尚未找到本地端口而输出了 127.0.0.1:-1/ 或 127.0.0.1:0/，自动替换为真实代理端口
+            val activePort = Proxy.getPort()
+            if (activePort > 0) {
+                val fixed = trimmed
+                    .replace("http://127.0.0.1:-1/", "http://127.0.0.1:$activePort/")
+                    .replace("http://127.0.0.1:0/", "http://127.0.0.1:$activePort/")
+                    .replace("http://localhost:-1/", "http://127.0.0.1:$activePort/")
+                if (fixed != trimmed) return fixed
+            }
+            return trimmed
         }
 
         internal fun splitPipeHeaders(rawUrl: String): Pair<String, Map<String, String>> {

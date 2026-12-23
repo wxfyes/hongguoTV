@@ -13,14 +13,16 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 极简本地回环代理服务（仅监听 127.0.0.1），供 TVBox Spider 通过 Proxy.getUrl()
- * 返回的 http://127.0.0.1:<port>/proxy?... 地址流式回调本地爬虫 proxy(Map)。
+ * 100% 对齐 FongMi / OK影视 协议的本地回环代理服务（监听 127.0.0.1:9978~9999）：
+ * - 优先绑定标准端口段 9978..9999，供 spider.jar 的 Proxy.adjustPort() 自动发现；
+ * - 响应 GET /proxy?do=ck -> HTTP 200 "ok" 探活协议；
+ * - 流式回调本地爬虫 proxy(Map)，支持去广告重写 m3u8、302 重定向与切片代理。
  */
 internal class TvBoxLocalProxy(
     private val dispatch: (Map<String, String>) -> Array<Any>?,
 ) : Closeable {
     private val closed = AtomicBoolean(false)
-    private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+    private val server: ServerSocket = bindPreferredPort()
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "tvbox-local-proxy").apply { isDaemon = true }
     }
@@ -32,6 +34,18 @@ internal class TvBoxLocalProxy(
             isDaemon = true
             start()
         }
+    }
+
+    private fun bindPreferredPort(): ServerSocket {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        for (candidate in 9978..9999) {
+            try {
+                return ServerSocket(candidate, 32, loopback)
+            } catch (_: Exception) {
+                // 端口被本机其他应用占用时自动递增尝试下一个
+            }
+        }
+        return ServerSocket(0, 32, loopback)
     }
 
     private fun acceptLoop() {
@@ -54,6 +68,7 @@ internal class TvBoxLocalProxy(
             val requestLine = readLine(input) ?: return
             val parts = requestLine.split(' ')
             if (parts.size < 2) return
+            val method = parts[0].uppercase()
             val target = parts[1]
             val reqHeaders = mutableMapOf<String, String>()
             while (true) {
@@ -70,17 +85,27 @@ internal class TvBoxLocalProxy(
                 for (pair in query.split('&')) {
                     if (pair.isEmpty()) continue
                     val eq = pair.indexOf('=')
-                    val k = URLDecoder.decode(if (eq >= 0) pair.substring(0, eq) else pair, "UTF-8")
-                    val v = if (eq >= 0) URLDecoder.decode(pair.substring(eq + 1), "UTF-8") else ""
+                    val kRaw = if (eq >= 0) pair.substring(0, eq) else pair
+                    val vRaw = if (eq >= 0) pair.substring(eq + 1) else ""
+                    val k = runCatching { URLDecoder.decode(kRaw, "UTF-8") }.getOrDefault(kRaw)
+                    val v = runCatching { URLDecoder.decode(vRaw, "UTF-8") }.getOrDefault(vRaw)
                     params[k] = v
                 }
             }
-            // 将 Range / User-Agent 等请求头透传给 Spider（部分切片代理需要）
+
+            val out = socket.getOutputStream()
+            // 标准 TVBox / OK影视 本地代理探活协议：GET /proxy?do=ck 返回 "ok"
+            if (params["do"].equals("ck", ignoreCase = true)) {
+                writeSimple(out, 200, "OK", "text/plain; charset=utf-8", "ok".toByteArray(Charsets.UTF_8))
+                return
+            }
+
+            // 将 Range / User-Agent / Referer 等请求头透传给 Spider（部分切片代理需要）
             reqHeaders["range"]?.let { if (!params.containsKey("range")) params["range"] = it }
             reqHeaders["user-agent"]?.let { if (!params.containsKey("user-agent")) params["user-agent"] = it }
+            reqHeaders["referer"]?.let { if (!params.containsKey("referer")) params["referer"] = it }
 
             val result = runCatching { dispatch(params) }.getOrNull()
-            val out = socket.getOutputStream()
             if (result == null || result.size < 3) {
                 writeSimple(out, 404, "Not Found", "text/plain", ByteArray(0))
                 return
@@ -93,7 +118,8 @@ internal class TvBoxLocalProxy(
             val statusText = when (code) {
                 200 -> "OK"
                 206 -> "Partial Content"
-                301, 302 -> "Found"
+                301 -> "Moved Permanently"
+                302 -> "Found"
                 403 -> "Forbidden"
                 404 -> "Not Found"
                 else -> "OK"
@@ -102,6 +128,9 @@ internal class TvBoxLocalProxy(
             headerSb.append("HTTP/1.1 ").append(code).append(' ').append(statusText).append("\r\n")
             headerSb.append("Content-Type: ").append(mime).append("\r\n")
             headerSb.append("Connection: close\r\n")
+            if (stream == null) {
+                headerSb.append("Content-Length: 0\r\n")
+            }
             for ((hk, hv) in extraHeaders) {
                 if (!hk.equals("Content-Type", true) && !hk.equals("Connection", true)) {
                     headerSb.append(hk).append(": ").append(hv).append("\r\n")
@@ -109,7 +138,7 @@ internal class TvBoxLocalProxy(
             }
             headerSb.append("\r\n")
             out.write(headerSb.toString().toByteArray(Charsets.US_ASCII))
-            if (stream != null) {
+            if (stream != null && method != "HEAD") {
                 stream.use { s ->
                     val buf = ByteArray(16 * 1024)
                     while (!closed.get()) {
@@ -118,6 +147,8 @@ internal class TvBoxLocalProxy(
                         out.write(buf, 0, n)
                     }
                 }
+            } else {
+                stream?.close()
             }
             out.flush()
         } catch (_: Exception) {
