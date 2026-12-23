@@ -268,7 +268,7 @@ class DesktopLiveController(private val vm: DesktopViewModel) : Closeable {
         activeStreamUrl = stream.url
         statusText = "正在连接 ${activeChannel?.name.orEmpty()}（线路 ${streamIndex + 1}）…"
         vm.claimPlayback(DesktopPlaybackOwner.LIVE)
-        val playUrl = if (stream.headers.isNotEmpty() && stream.url.startsWith("http", true)) {
+        val playUrl = if ((stream.headers.isNotEmpty() || stream.url.startsWith("https://", true)) && stream.url.startsWith("http", true)) {
             vm.videoServer.mountProxyStream(vm.repo.http, stream.url, stream.headers, stripM3u8Ads = false)
         } else {
             stream.url

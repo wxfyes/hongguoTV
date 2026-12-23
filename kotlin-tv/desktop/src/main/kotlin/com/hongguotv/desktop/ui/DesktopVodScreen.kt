@@ -479,7 +479,10 @@ class DesktopVodController(private val vm: DesktopViewModel) {
                     return@onSuccess
                 }
                 playStatusText = "正在缓冲 ${route.flag} · ${ep.name}…"
-                val playUrl = if (rawUrl.contains(".m3u8", true) || headers.isNotEmpty()) {
+                val needsLocalProxy = rawUrl.contains(".m3u8", true) ||
+                    headers.isNotEmpty() ||
+                    rawUrl.startsWith("https://", true)
+                val playUrl = if (needsLocalProxy) {
                     vm.videoServer.mountProxyStream(
                         http = vm.repo.http,
                         url = rawUrl,
@@ -492,7 +495,7 @@ class DesktopVodController(private val vm: DesktopViewModel) {
                 vm.claimPlayback(DesktopPlaybackOwner.VOD)
                 vm.player.play(playUrl, startPositionMs = pendingResumeMs, rate = vm.settings.playbackRate, headers = headers)
 
-                delay(10_000L)
+                delay(18_000L)
                 if (ticket == playGen.get() && vm.playbackOwner == DesktopPlaybackOwner.VOD && !vm.player.isPlaying && vm.player.durationMs <= 0L) {
                     VodRouteHealthCache.markFailure(site.key, route.flag)
                     if (!tryFallbackNextRoute()) {
