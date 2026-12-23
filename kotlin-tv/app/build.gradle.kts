@@ -28,8 +28,8 @@ android {
         if (!legacyAudio) minSdk = 23
         buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 66
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.45"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 67
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.46"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {
@@ -101,6 +101,7 @@ dependencies {
     implementation(project(":core")) { exclude(group = "org.json") }
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-dash:1.8.0")
     implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
 }

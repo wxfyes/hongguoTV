@@ -16,9 +16,8 @@ PACKAGE = 'com.family.hongguotv'
 CERTIFICATE = 'ea9880a38d9c75eb88f074b2bddf82a9d63509798504930366485489be226b22'
 ROOT = Path(__file__).resolve().parents[1]
 NOTES = (
-    '- 彻底修复 CCTV-1 综合测活标绿却播不出的问题：直播测活升级为 m3u8 二级穿透与真实 TS 切片可读校验，当场淘汰「第一层 200、二级超时」的假活套娃地址，自动锁定国内真活 CCTV-1 线路秒播。\n'
-    '- 彻底修复热播/文采/暴风/非凡等大量 HTTPS 影视源在 Android 6.0 电视上无法解析或报连接失败的问题：内置 Android 5/6 现代 TLSv1.2 与全证书兼容层，并将影视与直播播放器统一升级为 OkHttpDataSource。\n'
-    '- 修复多清晰度数组 URL、proxy:// 本地代理地址及管道请求头的解析问题，并新增影视单线路解析/播放失败时自动静默切换下一条可用线路兜底。'
+    '- 彻底修复韩迷、光影、糯米、热播、文采等影视站统一报 ERROR_CODE_FAILED_RUNTIME_CHECK 无法播放的问题：为 OkHttpDataSource 补齐 DefaultDataSource 包装以兼容爬虫生成的 file:// 本地去广告流与 data: 内联流。\n'
+    '- 新增 HTTP 请求头严格清洗（剔除导致 OkHttp 抛异常的中文/换行/非法字符），补齐 HLS MIME 识别与 DASH 支持，并在异常提示中附带精确底层原因方便诊断。'
 )
 
 

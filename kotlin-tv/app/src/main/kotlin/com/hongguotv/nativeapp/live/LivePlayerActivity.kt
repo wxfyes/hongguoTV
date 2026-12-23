@@ -21,6 +21,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -31,6 +32,7 @@ import com.hongguotv.nativeapp.TvStyle
 import com.hongguotv.nativeapp.VideoDecoderMode
 import com.hongguotv.nativeapp.playbackRenderers
 import com.hongguotv.nativeapp.tvbox.TvBoxEngine
+import com.hongguotv.nativeapp.tvbox.TvBoxSiteClient
 
 /**
  * 独立全屏电视直播播放器 Activity：
@@ -197,15 +199,16 @@ class LivePlayerActivity : Activity() {
         main.removeCallbacks(timeoutTask)
         main.postDelayed(timeoutTask, 5_500L)
 
-        val ua = stream.headers["User-Agent"] ?: stream.headers["user-agent"] ?: Util.CHROME
+        val safeHeaders = TvBoxSiteClient.sanitizeHttpHeaders(stream.headers)
+        val ua = safeHeaders["User-Agent"] ?: safeHeaders["user-agent"] ?: Util.CHROME
         val httpFactory = OkHttpDataSource.Factory(TvBoxEngine.http)
             .setUserAgent(ua)
             .apply {
-                if (stream.headers.isNotEmpty()) setDefaultRequestProperties(stream.headers)
+                if (safeHeaders.isNotEmpty()) setDefaultRequestProperties(safeHeaders)
             }
 
         val exo = ExoPlayer.Builder(this, playbackRenderers(this, null) { VideoDecoderMode.AUTOMATIC })
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, httpFactory)))
             .build()
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {

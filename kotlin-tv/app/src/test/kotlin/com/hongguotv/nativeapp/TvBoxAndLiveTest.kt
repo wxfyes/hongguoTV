@@ -206,5 +206,24 @@ class TvBoxAndLiveTest {
             "http://127.0.0.1:18888/proxy?do=rebo&id=1",
             TvBoxSiteClient.rewriteProxyUrlIfNeeded("proxy://do=rebo&id=1"),
         )
+
+        // 验证 file:// 与 data: Base64 去广告流地址放行 + OkHttp 请求头严格清洗
+        val dataArr = JSONArray(listOf("去广告", "data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQo="))
+        assertEquals("data:application/vnd.apple.mpegurl;base64,I0VYVE0zVQo=", TvBoxSiteClient.extractPlayUrl(dataArr))
+        val fileArr = JSONArray(listOf("file:///data/user/0/app/cache/clean.m3u8"))
+        assertEquals("file:///data/user/0/app/cache/clean.m3u8", TvBoxSiteClient.extractPlayUrl(fileArr))
+
+        val sanitized = TvBoxSiteClient.sanitizeHttpHeaders(
+            mapOf(
+                "User-Agent" to "Mozilla/5.0\r\nBad",
+                "Referer" to "https://site.com/中文路径",
+                "非法键" to "abc",
+                "Empty" to "   ",
+            ),
+        )
+        assertEquals("Mozilla/5.0Bad", sanitized["User-Agent"])
+        assertEquals("https://site.com/", sanitized["Referer"])
+        assertFalse(sanitized.containsKey("非法键"))
+        assertFalse(sanitized.containsKey("Empty"))
     }
 }

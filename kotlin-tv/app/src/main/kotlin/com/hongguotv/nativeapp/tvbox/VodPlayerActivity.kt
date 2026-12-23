@@ -20,9 +20,11 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -608,15 +610,19 @@ class VodPlayerActivity : Activity() {
 
     private fun openExoPlayer(url: String, headers: Map<String, String>) {
         releasePlayer()
-        val ua = headers["User-Agent"] ?: headers["user-agent"] ?: Util.CHROME
-        val httpFactory = OkHttpDataSource.Factory(TvBoxEngine.http)
+        val safeHeaders = TvBoxSiteClient.sanitizeHttpHeaders(headers)
+        val ua = safeHeaders["User-Agent"] ?: safeHeaders["user-agent"] ?: Util.CHROME
+        val okHttpFactory = OkHttpDataSource.Factory(TvBoxEngine.http)
             .setUserAgent(ua)
             .apply {
-                if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
+                if (safeHeaders.isNotEmpty()) setDefaultRequestProperties(safeHeaders)
             }
+        // 必须用 DefaultDataSource 包装 OkHttpDataSource，否则爬虫返回的 file:// 本地去广告 m3u8
+        // 或 data:...;base64,... 内联流会被直接丢给 OkHttp 抛 IllegalArgumentException (ERROR_CODE_FAILED_RUNTIME_CHECK)！
+        val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
 
         val exo = ExoPlayer.Builder(this, playbackRenderers(this, null) { decoderMode })
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -649,10 +655,15 @@ class VodPlayerActivity : Activity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 if (tryAutoNextRoute("播放失败(${error.errorCodeName})")) return
+                val causeBrief = error.cause?.let { c ->
+                    val name = c.javaClass.simpleName
+                    val msg = c.message?.take(60).orEmpty()
+                    if (msg.isNotBlank()) " · $name: $msg" else " · $name"
+                }.orEmpty()
                 val hint = if (decoderMode == VideoDecoderMode.AUTOMATIC) {
-                    "播放错误（${error.errorCodeName}），可按↓/菜单键切换「软/硬解」或「切换线路」"
+                    "播放错误（${error.errorCodeName}$causeBrief），可按↓/菜单键切换「软/硬解」或「切换线路」"
                 } else {
-                    "播放错误（${error.errorCodeName}），请切换其他线路或站点"
+                    "播放错误（${error.errorCodeName}$causeBrief），请切换其他线路或站点"
                 }
                 showBothStatus(hint)
                 if (fullScreenMode) openMenuBar()
@@ -660,7 +671,16 @@ class VodPlayerActivity : Activity() {
         })
         player = exo
         playerView.player = exo
-        exo.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+        val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(url.trim()))
+        val lowerUrl = url.lowercase()
+        if (lowerUrl.contains(".m3u8") || lowerUrl.contains("mpegurl") ||
+            lowerUrl.startsWith("data:application/vnd.apple.mpegurl") ||
+            lowerUrl.startsWith("data:application/x-mpegurl") ||
+            (lowerUrl.contains("127.0.0.1") && (lowerUrl.contains("m3u8") || lowerUrl.contains("do=m3u8")))
+        ) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        exo.setMediaItem(mediaItemBuilder.build())
         exo.prepare()
         exo.playWhenReady = true
         main.removeCallbacks(progressTicker)

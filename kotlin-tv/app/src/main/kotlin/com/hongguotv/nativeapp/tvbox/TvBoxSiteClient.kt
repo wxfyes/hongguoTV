@@ -102,8 +102,12 @@ internal class TvBoxSiteClient(
                 }
             }
         }
-        val needsSniff = parseFlag == 1 && !Util.isVideoFormat(url) && !url.contains("127.0.0.1")
-        return VodPlayResult(url = url, headers = mergedHeaders, needsSniff = needsSniff)
+        val needsSniff = parseFlag == 1 &&
+            !Util.isVideoFormat(url) &&
+            !url.contains("127.0.0.1") &&
+            !url.startsWith("file://", true) &&
+            !url.startsWith("data:", true)
+        return VodPlayResult(url = url, headers = sanitizeHttpHeaders(mergedHeaders), needsSniff = needsSniff)
     }
 
     private fun resolveJsonParse(parseBase: String, targetUrl: String): VodPlayResult? {
@@ -259,7 +263,27 @@ internal class TvBoxSiteClient(
                 url.startsWith("https://", true) ||
                 url.startsWith("rtmp://", true) ||
                 url.startsWith("rtsp://", true) ||
-                url.startsWith("proxy://", true)
+                url.startsWith("proxy://", true) ||
+                url.startsWith("file://", true) ||
+                url.startsWith("data:", true)
+
+        /**
+         * 清洗爬虫返回的 HTTP 请求头，剔除所有会导致 OkHttp 抛 IllegalArgumentException 的非法字符
+         *（如中文、换行、控制字符、空白键名），彻底防止 Media3 报 ERROR_CODE_FAILED_RUNTIME_CHECK。
+         */
+        internal fun sanitizeHttpHeaders(raw: Map<String, String>): Map<String, String> {
+            if (raw.isEmpty()) return emptyMap()
+            val clean = LinkedHashMap<String, String>()
+            for ((rawKey, rawVal) in raw) {
+                val k = rawKey.trim()
+                val v = rawVal.trim().replace("\r", "").replace("\n", "")
+                if (k.isEmpty() || v.isEmpty()) continue
+                if (!k.all { it.code in 0x21..0x7E }) continue
+                val asciiVal = v.filter { it.code == 0x09 || it.code in 0x20..0x7E }.trim()
+                if (asciiVal.isNotEmpty()) clean[k] = asciiVal
+            }
+            return clean
+        }
 
         internal fun rewriteProxyUrlIfNeeded(url: String): String {
             if (!url.startsWith("proxy://", ignoreCase = true)) return url
