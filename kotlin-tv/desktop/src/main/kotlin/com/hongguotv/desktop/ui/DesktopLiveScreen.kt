@@ -454,7 +454,7 @@ fun DesktopLiveScreen(vm: DesktopViewModel) {
 
                 if (ctrl.groups.isNotEmpty()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().desktopHorizontalScroll().padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         ctrl.groups.forEachIndexed { idx, g ->

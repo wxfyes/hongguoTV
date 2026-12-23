@@ -212,7 +212,7 @@ fun DetailScreen(detail: Detail, vm: DesktopViewModel) {
                 totalEpisodes > 0 -> {
                     if (groupCount > 1) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth().desktopHorizontalScroll(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             for (g in 0 until groupCount) {
@@ -275,7 +275,7 @@ fun DetailScreen(detail: Detail, vm: DesktopViewModel) {
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().desktopHorizontalScroll(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     vm.activeRelated.forEach { work ->

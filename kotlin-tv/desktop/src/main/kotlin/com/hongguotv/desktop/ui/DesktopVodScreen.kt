@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -642,11 +644,14 @@ fun DesktopVodScreen(vm: DesktopViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController) {
     var showAddDialog by remember { mutableStateOf(false) }
     var showSitePickerDialog by remember { mutableStateOf(false) }
+    var expandAllCategories by remember { mutableStateOf(false) }
     val siteScrollState = rememberScrollState()
+    val categoryScrollState = rememberScrollState()
     val uiScope = androidx.compose.runtime.rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize().background(CinemaColors.Bg)) {
@@ -699,12 +704,13 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
                     Icon(Icons.Rounded.ChevronLeft, contentDescription = "向左滚动", tint = CinemaColors.TextSecondary)
                 }
                 Row(
-                    modifier = Modifier.weight(1f).horizontalScroll(siteScrollState),
+                    modifier = Modifier.weight(1f).desktopHorizontalScroll(siteScrollState),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ctrl.sites.forEach { site ->
                         val label = if (site.isPythonSpider) "${site.name} [PY]" else site.name
                         SelectablePill(label, selected = ctrl.activeSite?.key == site.key) {
+                            expandAllCategories = false
                             ctrl.switchSite(site)
                         }
                     }
@@ -717,13 +723,70 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
                 }
             }
             if (ctrl.categories.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().background(CinemaColors.Bg).horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SelectablePill("最新更新", selected = ctrl.activeCategoryId.isEmpty()) { ctrl.selectCategory("") }
-                    ctrl.categories.forEach { c ->
-                        SelectablePill(c.name, selected = ctrl.activeCategoryId == c.id) { ctrl.selectCategory(c.id) }
+                if (expandAllCategories) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().background(CinemaColors.Bg).padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("全部分类 (${ctrl.categories.size})", color = CinemaColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { expandAllCategories = false }) {
+                                Text("收起分类 ▴", color = CinemaColors.Gold, fontSize = 12.sp)
+                            }
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SelectablePill("最新更新", selected = ctrl.activeCategoryId.isEmpty()) {
+                                ctrl.selectCategory("")
+                                expandAllCategories = false
+                            }
+                            ctrl.categories.forEach { c ->
+                                SelectablePill(c.name, selected = ctrl.activeCategoryId == c.id) {
+                                    ctrl.selectCategory(c.id)
+                                    expandAllCategories = false
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().background(CinemaColors.Bg).padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = { uiScope.launch { categoryScrollState.animateScrollTo((categoryScrollState.value - 360).coerceAtLeast(0)) } },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "向左滚动分类", tint = CinemaColors.TextSecondary)
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f).desktopHorizontalScroll(categoryScrollState),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SelectablePill("最新更新", selected = ctrl.activeCategoryId.isEmpty()) { ctrl.selectCategory("") }
+                            ctrl.categories.forEach { c ->
+                                SelectablePill(c.name, selected = ctrl.activeCategoryId == c.id) { ctrl.selectCategory(c.id) }
+                            }
+                        }
+                        IconButton(
+                            onClick = { uiScope.launch { categoryScrollState.animateScrollTo((categoryScrollState.value + 360).coerceAtMost(categoryScrollState.maxValue)) } },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "向右滚动分类", tint = CinemaColors.TextSecondary)
+                        }
+                        if (ctrl.categories.size > 10) {
+                            Spacer(Modifier.width(4.dp))
+                            SelectablePill("全部(${ctrl.categories.size}) ▾", selected = false) {
+                                expandAllCategories = true
+                            }
+                        }
                     }
                 }
             }
@@ -1205,7 +1268,7 @@ private fun DesktopVodPlayerView(vm: DesktopViewModel, ctrl: DesktopVodControlle
                     if (meta.isNotBlank()) Text(meta, color = CinemaColors.TextSecondary, fontSize = 12.sp)
 
                     Text("播放线路 (${detail.routes.size})", color = CinemaColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.desktopHorizontalScroll(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         detail.routes.forEachIndexed { idx, r ->
                             SelectablePill("${r.flag}(${r.episodes.size})", selected = idx == ctrl.routeIndex) { ctrl.selectRoute(idx) }
                         }

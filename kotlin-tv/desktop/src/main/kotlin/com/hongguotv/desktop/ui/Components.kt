@@ -3,9 +3,12 @@ package com.hongguotv.desktop.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,11 +47,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -360,3 +366,22 @@ fun SelectablePill(
         )
     }
 }
+
+/**
+ * 桌面端通用横向滚动：既支持触控板横向滑动，也支持普通鼠标滚轮直接上下滚实现丝滑左右滚动。
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun Modifier.desktopHorizontalScroll(state: ScrollState = rememberScrollState()): Modifier =
+    this.horizontalScroll(state).onPointerEvent(PointerEventType.Scroll) { event ->
+        val change = event.changes.firstOrNull() ?: return@onPointerEvent
+        val delta = if (kotlin.math.abs(change.scrollDelta.y) >= kotlin.math.abs(change.scrollDelta.x)) {
+            change.scrollDelta.y
+        } else {
+            change.scrollDelta.x
+        }
+        if (delta != 0f) {
+            state.dispatchRawDelta(delta * 96f)
+            change.consume()
+        }
+    }

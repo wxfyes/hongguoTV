@@ -168,7 +168,7 @@ fun DiscoverScreen(vm: DesktopViewModel) {
                             modifier = Modifier.width(44.dp),
                         )
                         Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.desktopHorizontalScroll(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             val selectedId = vm.discoverSelection.values[group.type].orEmpty()
@@ -250,7 +250,7 @@ fun RankScreen(vm: DesktopViewModel) {
                 modifier =
                     Modifier.fillMaxWidth()
                         .background(CinemaColors.Sidebar)
-                        .horizontalScroll(rememberScrollState())
+                        .desktopHorizontalScroll()
                         .padding(horizontal = 24.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
