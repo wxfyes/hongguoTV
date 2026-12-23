@@ -67,6 +67,8 @@ internal class VodScreen(
     }
     private val categoryRow = LinearLayout(activity).apply { orientation = HORIZONTAL }
     private val gridContainer = LinearLayout(activity).apply { orientation = VERTICAL }
+    private val posterBindings = mutableListOf<Pair<ImageView, String>>()
+    private var lastFocusedCard: View? = null
     private lateinit var firstFocusable: View
 
     init {
@@ -124,6 +126,18 @@ internal class VodScreen(
     fun start(focusNav: Boolean) {
         loadAll(forceConfig = false)
         if (!focusNav) post { firstFocusable.requestFocus() }
+    }
+
+    fun onHostResume() {
+        if (closed) return
+        // MainActivity.onStop() 会调用 artwork.cancelPage(clearMemory = true) 清空 ImageView，
+        // 返回影视首页时从本地磁盘缓存瞬时重绘全部海报，保留当前列表、滚动位置与焦点。
+        posterBindings.forEach { (poster, url) ->
+            loadCover(poster, url)
+        }
+        lastFocusedCard?.takeIf { it.isAttachedToWindow }?.let { card ->
+            card.post { card.requestFocus() }
+        }
     }
 
     fun reloadFromConfig() {
@@ -311,6 +325,8 @@ internal class VodScreen(
 
     private fun renderGrid() {
         gridContainer.removeAllViews()
+        posterBindings.clear()
+        lastFocusedCard = null
         if (items.isEmpty()) return
         val cols = 5
         var row: LinearLayout? = null
@@ -483,8 +499,14 @@ internal class VodScreen(
         }
         paint(false)
         card.setOnFocusChangeListener { _, focused -> paint(focused) }
-        card.setOnClickListener { onClick() }
-        if (item.cover.startsWith("http")) loadCover(poster, item.cover)
+        card.setOnClickListener {
+            lastFocusedCard = card
+            onClick()
+        }
+        if (item.cover.startsWith("http")) {
+            posterBindings += poster to item.cover
+            loadCover(poster, item.cover)
+        }
         return card
     }
 

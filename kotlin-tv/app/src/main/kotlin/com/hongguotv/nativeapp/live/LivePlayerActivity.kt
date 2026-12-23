@@ -42,7 +42,9 @@ import com.hongguotv.nativeapp.tvbox.TvBoxEngine
 @OptIn(UnstableApi::class)
 class LivePlayerActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
+    private lateinit var healthChecker: LiveHealthChecker
     private var player: ExoPlayer? = null
+    private var playSerial = 0
     private lateinit var playerView: PlayerView
     private lateinit var hudBox: LinearLayout
     private lateinit var hudTitle: TextView
@@ -66,6 +68,7 @@ class LivePlayerActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         TvBoxEngine.ensureInit(this, this)
+        healthChecker = LiveHealthChecker(TvBoxEngine.http)
         groups = LiveSessionHolder.groups
         if (groups.isEmpty()) {
             finish()
@@ -156,10 +159,30 @@ class LivePlayerActivity : Activity() {
         val group = groups[groupIndex]
         val ch = group.channels[channelIndex]
         if (resetFailover) {
+            val ticket = ++playSerial
             streamIndex = 0
             autoFailoverCount = 0
+            releasePlayer()
+            showHud("${channelIndex + 1}. ${ch.name}", "${group.name} · 共 ${ch.streams.size} 条备线  |  ↑↓换台  ←→切源  确认键节目单")
+            showStatus("正在为 ${ch.name} 竞速挑最快线路…")
+            healthChecker.raceBestStreamAsync(ch) { _, bestIdx, _ ->
+                main.post {
+                    if (isDestroyed || ticket != playSerial) return@post
+                    streamIndex = bestIdx
+                    autoFailoverCount = 0
+                    playCurrentDirect()
+                }
+            }
+            return
         }
+        playCurrentDirect()
+    }
+
+    private fun playCurrentDirect() {
+        val group = groups[groupIndex]
+        val ch = group.channels[channelIndex]
         val ordered = LiveHealthCache.orderedStreams(ch.streams)
+        if (ordered.isEmpty()) return
         val stream = ordered.getOrNull(streamIndex) ?: ordered.first()
         TvBoxEngine.store.lastLiveGroup = group.name
         TvBoxEngine.store.lastLiveChannel = ch.name
@@ -167,18 +190,18 @@ class LivePlayerActivity : Activity() {
         LiveSessionHolder.lastChannelIndex = channelIndex
         LiveSessionHolder.lastStreamIndex = streamIndex
 
-        showHud("${channelIndex + 1}. ${ch.name}", "${group.name} · 线路 ${streamIndex + 1}/${ch.streams.size}  |  ↑↓换台  ←→切源  确认键节目单")
-        showStatus("正在连接 ${ch.name}（线路 ${streamIndex + 1}/${ch.streams.size}）…")
+        showHud("${channelIndex + 1}. ${ch.name}", "${group.name} · 线路 ${streamIndex + 1}/${ordered.size}  |  ↑↓换台  ←→切源  确认键节目单")
+        showStatus("正在连接 ${ch.name}（线路 ${streamIndex + 1}/${ordered.size}）…")
 
         releasePlayer()
         main.removeCallbacks(timeoutTask)
-        main.postDelayed(timeoutTask, 7_000L)
+        main.postDelayed(timeoutTask, 5_500L)
 
         val ua = stream.headers["User-Agent"] ?: stream.headers["user-agent"] ?: Util.CHROME
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(ua)
-            .setConnectTimeoutMs(5_000)
-            .setReadTimeoutMs(8_000)
+            .setConnectTimeoutMs(4_000)
+            .setReadTimeoutMs(6_000)
             .setAllowCrossProtocolRedirects(true)
             .apply {
                 if (stream.headers.isNotEmpty()) setDefaultRequestProperties(stream.headers)
@@ -192,7 +215,7 @@ class LivePlayerActivity : Activity() {
                 if (state == Player.STATE_READY) {
                     main.removeCallbacks(timeoutTask)
                     statusOverlay.visibility = View.GONE
-                    LiveHealthCache.put(stream.url, alive = true, latencyMs = 500L)
+                    LiveHealthCache.put(stream.url, alive = true, latencyMs = 300L)
                 } else if (state == Player.STATE_ENDED) {
                     tryNextStreamOnFailure("直播流已结束")
                 }
@@ -213,10 +236,11 @@ class LivePlayerActivity : Activity() {
 
     private fun tryNextStreamOnFailure(reason: String) {
         val ch = currentChannel()
-        if (ch.streams.size > 1 && autoFailoverCount + 1 < ch.streams.size) {
+        val maxTry = minOf(ch.streams.size, 5)
+        if (maxTry > 1 && autoFailoverCount + 1 < maxTry) {
             autoFailoverCount++
             streamIndex = (streamIndex + 1) % ch.streams.size
-            playCurrent(resetFailover = false)
+            playCurrentDirect()
         } else {
             showStatus("${ch.name} 播放失败（$reason），请按 ↑↓ 换台或 ←→ 切源")
         }
@@ -265,18 +289,29 @@ class LivePlayerActivity : Activity() {
         groups.forEachIndexed { idx, g ->
             val selected = idx == drawerGroupIndex
             val item = drawerRow(g.name, selected) {
-                drawerGroupIndex = idx
-                renderDrawerGroups()
-                renderDrawerChannels(focusCurrent = false)
-            }
-            item.setOnFocusChangeListener { _, focused ->
-                paintDrawerRow(item, focused, idx == drawerGroupIndex)
-                if (focused && drawerGroupIndex != idx) {
+                if (drawerGroupIndex != idx) {
                     drawerGroupIndex = idx
+                    updateDrawerGroupVisuals()
                     renderDrawerChannels(focusCurrent = false)
                 }
             }
+            item.setOnFocusChangeListener { _, focused ->
+                if (focused && drawerGroupIndex != idx) {
+                    drawerGroupIndex = idx
+                    updateDrawerGroupVisuals()
+                    renderDrawerChannels(focusCurrent = false)
+                } else {
+                    paintDrawerRow(item, focused, idx == drawerGroupIndex)
+                }
+            }
             drawerGroups.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        }
+    }
+
+    private fun updateDrawerGroupVisuals() {
+        for (i in 0 until drawerGroups.childCount) {
+            val row = drawerGroups.getChildAt(i) as? TextView ?: continue
+            paintDrawerRow(row, focused = row.hasFocus(), active = i == drawerGroupIndex)
         }
     }
 
@@ -398,7 +433,9 @@ class LivePlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        playSerial++
         main.removeCallbacksAndMessages(null)
+        if (::healthChecker.isInitialized) healthChecker.close()
         releasePlayer()
         super.onDestroy()
     }

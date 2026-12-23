@@ -5938,7 +5938,8 @@ class MainActivity : Activity() {
                         if (tab == 11 && liveHubScreen != null) {
                             liveHubScreen?.onHostResume()
                         } else if (tab == 10 && vodScreen != null) {
-                            // 保留已加载的影视片单与滚动状态，不重新拉取爬虫
+                            // 保留已加载的影视片单与滚动状态，从磁盘缓存秒速重绘被 onStop 清空的海报
+                            vodScreen?.onHostResume()
                         } else {
                             showCatalog(
                                 load =

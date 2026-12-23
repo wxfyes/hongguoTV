@@ -8,6 +8,7 @@ import com.hongguotv.nativeapp.live.StreamHealth
 import com.hongguotv.nativeapp.tvbox.TvBoxConfigLoader
 import com.hongguotv.nativeapp.tvbox.TvBoxSiteClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -114,5 +115,19 @@ class TvBoxAndLiveTest {
         assertEquals(listOf(fast.url, slow.url, unknown.url, dead.url), ordered.map { it.url })
         assertEquals(StreamHealth.ALIVE, LiveHealthCache.channelStatus(LiveChannel("CCTV1", "央视", listOf(dead, fast))))
         assertEquals(StreamHealth.DEAD, LiveHealthCache.channelStatus(LiveChannel("CCTV2", "央视", listOf(dead))))
+
+        // 真流内容级校验：拒绝 HTML 报错页与空 m3u8，放行合法 m3u8 与 MPEG-TS
+        val html = "<!DOCTYPE html><html><body>403</body></html>".toByteArray()
+        assertFalse(LiveHealthCache.isValidMediaPrefix(html, html.size, "text/html", "http://x/live.m3u8"))
+        val emptyM3u = "#EXTM3U\n#EXT-X-VERSION:3\n".toByteArray()
+        assertFalse(LiveHealthCache.isValidMediaPrefix(emptyM3u, emptyM3u.size, "application/vnd.apple.mpegurl", "http://x/a.m3u8"))
+        val validM3u = "#EXTM3U\n#EXTINF:6.0,\nseg01.ts\n".toByteArray()
+        assertTrue(LiveHealthCache.isValidMediaPrefix(validM3u, validM3u.size, "application/vnd.apple.mpegurl", "http://x/a.m3u8"))
+        val tsPacket = ByteArray(188).apply { this[0] = 0x47 }
+        assertTrue(LiveHealthCache.isValidMediaPrefix(tsPacket, tsPacket.size, "video/mp2t", "http://x/live.ts"))
+
+        // 过滤局域网私有 IP
+        val filtered = LiveParser.parse("央视,#genre#\nCCTV1,http://192.168.1.10/1.m3u8#http://10.0.0.2/2.m3u8#http://ali.example.com/ok.m3u8")
+        assertEquals(listOf("http://ali.example.com/ok.m3u8"), filtered.single().channels.single().streams.map { it.url })
     }
 }
