@@ -88,6 +88,7 @@ class VodPlayerActivity : Activity() {
     private lateinit var routeRow: LinearLayout
     private lateinit var episodeGrid: LinearLayout
     private lateinit var fullScreenBtn: TextView
+    private lateinit var favoriteBtn: TextView
 
     // 全屏浮层视图（透明覆盖在 playerSurfaceHost 之上，承载进度条、快进提示与操作栏）
     private lateinit var fullLayer: FrameLayout
@@ -214,11 +215,14 @@ class VodPlayerActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         fullScreenBtn = pill("全屏播放", accent = true) { enterFullScreen() }
+        favoriteBtn = pill(if (TvBoxEngine.store.isFavorite(siteKey, vodId)) "★ 已收藏" else "☆ 收藏") {
+            toggleFavorite()
+        }
         val routeSwitchBtn = pill("换线路") { switchNextRoute() }
         val decoderBtn = pill("软/硬解") { toggleDecoderMode() }
         val backBtn = pill("返回") { finish() }
-        listOf(fullScreenBtn, routeSwitchBtn, decoderBtn, backBtn).forEachIndexed { idx, btn ->
-            rightButtons.addView(btn, LinearLayout.LayoutParams(-2, -2).apply { if (idx < 3) rightMargin = dp(8) })
+        listOf(fullScreenBtn, favoriteBtn, routeSwitchBtn, decoderBtn, backBtn).forEachIndexed { idx, btn ->
+            rightButtons.addView(btn, LinearLayout.LayoutParams(-2, -2).apply { if (idx < 4) rightMargin = dp(8) })
         }
 
         rightInfo.addView(detailTitle, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
@@ -740,6 +744,23 @@ class VodPlayerActivity : Activity() {
         renderRoutes()
         renderEpisodes()
         startEpisode(playingEpisodeIndex, resume = true, enterFull = fullScreenMode)
+    }
+
+    private fun toggleFavorite() {
+        val d = detail
+        val s = site
+        val saved = TvBoxEngine.store.toggleFavorite(
+            VodFavoriteEntry(
+                siteKey = s?.key ?: siteKey,
+                siteName = s?.name ?: siteName,
+                vodId = d?.id ?: vodId,
+                title = d?.title?.ifBlank { fallbackTitle } ?: fallbackTitle,
+                cover = d?.cover?.ifBlank { fallbackCover } ?: fallbackCover,
+                remarks = d?.remarks.orEmpty(),
+                savedAt = System.currentTimeMillis(),
+            ),
+        )
+        favoriteBtn.text = if (saved) "★ 已收藏" else "☆ 收藏"
     }
 
     private fun toggleDecoderMode() {

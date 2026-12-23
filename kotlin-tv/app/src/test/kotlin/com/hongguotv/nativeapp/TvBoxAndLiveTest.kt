@@ -1,6 +1,7 @@
 package com.hongguotv.nativeapp
 
 import com.github.catvod.Proxy
+import com.github.catvod.net.OkHttp
 import com.hongguotv.nativeapp.live.LiveChannel
 import com.hongguotv.nativeapp.live.LiveEpgService
 import com.hongguotv.nativeapp.live.LiveGroup
@@ -11,6 +12,7 @@ import com.hongguotv.nativeapp.live.StreamHealth
 import com.hongguotv.nativeapp.tvbox.TvBoxConfigLoader
 import com.hongguotv.nativeapp.tvbox.TvBoxLocalProxy
 import com.hongguotv.nativeapp.tvbox.TvBoxSiteClient
+import com.hongguotv.nativeapp.tvbox.VodSuggestApi
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -241,6 +243,18 @@ class TvBoxAndLiveTest {
                 "http://127.0.0.1:${localProxy.port}/proxy?do=m3u8&id=1",
                 TvBoxSiteClient.rewriteProxyUrlIfNeeded("http://127.0.0.1:-1/proxy?do=m3u8&id=1"),
             )
+            // 验证 OkHttp 过滤空键 Header（修复文采秒播 name is empty 报错）
+            val safeResp = OkHttp.string(
+                "http://127.0.0.1:${localProxy.port}/proxy?do=ck",
+                mapOf("" to "bad", "   " to "bad2", "User-Agent" to "Mozilla/5.0\r\nOK"),
+            )
+            assertEquals("ok", safeResp)
         }
+
+        // 验证优酷/爱奇艺拼音首字母影视联想 JSON 解析
+        val youkuWords = VodSuggestApi.parseYoukuJson("""{"q":"DPCQ","r":[{"w":"斗破苍穹"},{"w":"斗破苍穹年番"}]}""")
+        assertEquals(listOf("斗破苍穹", "斗破苍穹年番"), youkuWords)
+        val iqiyiWords = VodSuggestApi.parseIqiyiJson("""{"code":"A00000","data":[{"name":"斗破苍穹"},{"name":"斗破苍穹之大主宰"}]}""")
+        assertEquals(listOf("斗破苍穹", "斗破苍穹之大主宰"), iqiyiWords)
     }
 }

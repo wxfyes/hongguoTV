@@ -2,7 +2,6 @@
 package com.hongguotv.nativeapp.tvbox
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.os.Handler
@@ -10,22 +9,24 @@ import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.inputmethod.EditorInfo
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextClock
 import android.widget.TextView
 import com.hongguotv.nativeapp.TvStyle
 import com.hongguotv.nativeapp.TvTools
 import java.util.concurrent.Executors
 
 /**
- * TV 端独立「影视」点播大厅：
- * - 支持饭太硬等 TVBox 配置（type=3 JAR Spider 与 type=0/1 MacCMS 资源站）
- * - 支持顶部站点切换、分类浏览与翻页、多站并行聚合搜索、独立观看历史与手机扫码改源
+ * TV 端经典 OK影视风格「影视」点播首页（无冗余直播入口）：
+ * - 第 1 行：当前站点大标题（点击直接切换全部影视源）+ 右侧实时时间日期；
+ * - 第 2 行：分类横栏（首页 / 电影 / 国产剧 / 美剧 / 韩剧…，就地刷新高亮不丢焦点）；
+ * - 第 3 行：大卡片快捷功能行（🔍 搜索 / ☆ 收藏 / 🕒 历史 / 🔄 换源 / 📱 扫码推源 / 🔁 刷新）；
+ * - 第 4 块（首页展示）：「最近观看」横排 5 列卡片（带左上角来源站点标 + 底部上次看到第几集）；
+ * - 第 5 块：「更新推荐」5 列高清海报网格（或当前分类片单与翻页）。
  */
 internal class VodScreen(
     private val activity: Activity,
@@ -38,9 +39,6 @@ internal class VodScreen(
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "hongguotv-vod-worker").apply { isDaemon = true }
     }
-    private val searchPool = Executors.newFixedThreadPool(4) { r ->
-        Thread(r, "hongguotv-vod-search").apply { isDaemon = true }
-    }
     @Volatile private var closed = false
     private var serial = 0
 
@@ -52,20 +50,23 @@ internal class VodScreen(
     private var items: List<VodItem> = emptyList()
     private var currentPage = 1
     private var hasMore = false
-    private var searchModeKeyword: String = ""
 
-    private val siteLabel = TextView(activity).apply {
-        textSize = 13f
-        setTextColor(TvStyle.muted)
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-    }
+    private val siteTitleBtn = TextView(activity)
     private val statusText = TextView(activity).apply {
         textSize = 14f
         setTextColor(TvStyle.muted)
-        setPadding(0, dp(16), 0, dp(16))
+        setPadding(0, dp(10), 0, dp(10))
     }
     private val categoryRow = LinearLayout(activity).apply { orientation = HORIZONTAL }
+    private val actionCardsRow = LinearLayout(activity).apply { orientation = HORIZONTAL }
+    private val recentSection = LinearLayout(activity).apply { orientation = VERTICAL }
+    private val recentRow = LinearLayout(activity).apply { orientation = HORIZONTAL }
+    private val recommendHeading = TextView(activity).apply {
+        text = "更新推荐"
+        textSize = 17f
+        setTextColor(TvStyle.text)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
     private val gridContainer = LinearLayout(activity).apply { orientation = VERTICAL }
     private val posterBindings = mutableListOf<Pair<ImageView, String>>()
     private var lastFocusedCard: View? = null
@@ -75,33 +76,44 @@ internal class VodScreen(
         orientation = VERTICAL
         TvBoxEngine.ensureInit(activity, activity)
 
-        // 顶部栏
+        // ==================== 第 1 行：站点大标题（点击换源）+ 右侧实时时间 ====================
         val header = LinearLayout(activity).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val title = TextView(activity).apply {
-            text = "影视"
-            textSize = 22f
-            setTextColor(TvStyle.text)
+        siteTitleBtn.apply {
+            text = "影视 · 加载中… ▾"
+            textSize = 20f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            isFocusable = true
+            isClickable = true
             setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(dp(12), dp(6), dp(14), dp(6))
+            fun paint(focused: Boolean) {
+                background = TvStyle.shape(
+                    activity,
+                    if (focused) TvStyle.text else Color.TRANSPARENT,
+                    border = if (focused) TvStyle.accent else Color.TRANSPARENT,
+                    radius = 10,
+                )
+                setTextColor(if (focused) TvStyle.background else TvStyle.text)
+            }
+            paint(false)
+            setOnFocusChangeListener { _, focused -> paint(focused) }
+            setOnClickListener { showSitePicker(this) }
         }
-        header.addView(title, LayoutParams(-2, -2).apply { rightMargin = dp(12) })
-        header.addView(siteLabel, LayoutParams(0, -2, 1f).apply { rightMargin = dp(10) })
-
-        val siteBtn = pill("切换站点") { showSitePicker(it) }
-        val searchBtn = pill("聚合搜索") { showSearchDialog() }
-        val historyBtn = pill("观看历史") { showHistoryDialog(it) }
-        val phoneBtn = pill("扫码配源") { onOpenPhoneConfig(it) }
-        val refreshBtn = pill("刷新") { loadAll(forceConfig = true) }
-        firstFocusable = siteBtn
-
-        listOf(siteBtn, searchBtn, historyBtn, phoneBtn, refreshBtn).forEachIndexed { i, btn ->
-            header.addView(btn, LayoutParams(-2, -2).apply { if (i < 4) rightMargin = dp(8) })
+        val clock = TextClock(activity).apply {
+            format24Hour = "HH:mm  MM/dd E"
+            format12Hour = "HH:mm  MM/dd E"
+            textSize = 14f
+            setTextColor(TvStyle.muted)
         }
-        addView(header, LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        header.addView(siteTitleBtn, LayoutParams(0, -2, 1f).apply { rightMargin = dp(12) })
+        header.addView(clock, LayoutParams(-2, -2))
+        addView(header, LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
-        // 分类栏
+        // ==================== 第 2 行：分类横栏（首页 / 电影 / 剧集 / …） ====================
         val catScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             isFocusable = false
@@ -109,14 +121,46 @@ internal class VodScreen(
         }
         addView(catScroll, LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
-        // 状态栏
-        addView(statusText, LayoutParams(-1, -2))
+        // 主体滚动区：快捷大功能卡 + 最近观看 + 更新推荐/分类网格
+        val contentBody = LinearLayout(activity).apply { orientation = VERTICAL }
 
-        // 海报网格区
+        // ==================== 第 3 行：大卡片快捷功能行（去直播，对齐图 4） ====================
+        val searchCard = bigActionCard("🔍", "搜索") { openSearchPage() }
+        val favCard = bigActionCard("☆", "收藏") { showFavoritesDialog(it) }
+        val histCard = bigActionCard("🕒", "历史") { showHistoryDialog(it) }
+        val switchCard = bigActionCard("⇄", "换源") { showSitePicker(it) }
+        val pushCard = bigActionCard("☁", "扫码推源") { onOpenPhoneConfig(it) }
+        val refreshCard = bigActionCard("↻", "刷新") { loadAll(forceConfig = true) }
+        firstFocusable = searchCard
+        listOf(searchCard, favCard, histCard, switchCard, pushCard, refreshCard).forEachIndexed { i, card ->
+            actionCardsRow.addView(
+                card,
+                LayoutParams(0, dp(52), 1f).apply { if (i < 5) rightMargin = dp(10) },
+            )
+        }
+        contentBody.addView(actionCardsRow, LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+
+        // ==================== 第 4 块：「最近观看」横排 5 列卡片 ====================
+        val recentHeading = TextView(activity).apply {
+            text = "最近观看"
+            textSize = 17f
+            setTextColor(TvStyle.text)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        recentSection.addView(recentHeading, LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        recentSection.addView(recentRow, LayoutParams(-1, -2))
+        recentSection.visibility = View.GONE
+        contentBody.addView(recentSection, LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+
+        // ==================== 第 5 块：「更新推荐」/ 分类片单 ====================
+        contentBody.addView(recommendHeading, LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        contentBody.addView(statusText, LayoutParams(-1, -2))
+        contentBody.addView(gridContainer, LayoutParams(-1, -2))
+
         val scroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
             isFocusable = false
-            addView(gridContainer, LayoutParams(-1, -2))
+            addView(contentBody, LayoutParams(-1, -2))
         }
         addView(scroll, LayoutParams(-1, 0, 1f))
     }
@@ -124,17 +168,16 @@ internal class VodScreen(
     fun entry(): View = firstFocusable
 
     fun start(focusNav: Boolean) {
+        renderRecentHistory()
         loadAll(forceConfig = false)
         if (!focusNav) post { firstFocusable.requestFocus() }
     }
 
     fun onHostResume() {
         if (closed) return
-        // MainActivity.onStop() 会调用 artwork.cancelPage(clearMemory = true) 清空 ImageView，
-        // 返回影视首页时从本地磁盘缓存瞬时重绘全部海报，保留当前列表、滚动位置与焦点。
-        posterBindings.forEach { (poster, url) ->
-            loadCover(poster, url)
-        }
+        // 返回影视首页时同步刷新「最近观看」，并从磁盘缓存瞬时重绘全部海报，保留滚动位置与焦点。
+        renderRecentHistory()
+        posterBindings.forEach { (poster, url) -> loadCover(poster, url) }
         lastFocusedCard?.takeIf { it.isAttachedToWindow }?.let { card ->
             card.post { card.requestFocus() }
         }
@@ -148,14 +191,17 @@ internal class VodScreen(
         closed = true
         serial++
         worker.shutdownNow()
-        searchPool.shutdownNow()
+    }
+
+    private fun openSearchPage() {
+        val intent = Intent(activity, VodSearchActivity::class.java)
+            .putExtra("siteKey", currentSite?.key.orEmpty())
+        activity.startActivity(intent)
     }
 
     private fun loadAll(forceConfig: Boolean, targetSiteKey: String? = null) {
         val ticket = ++serial
-        searchModeKeyword = ""
 
-        // 命中启动后静默预加载缓存 -> 0 毫秒瞬间秒开影视首页！
         if (!forceConfig) {
             val cached = TvBoxEngine.getPrefetchedHome(targetSiteKey)
             if (cached != null) {
@@ -171,7 +217,6 @@ internal class VodScreen(
 
         worker.execute {
             try {
-                // 如果后台预加载刚好正在收尾，直接接管结果，绝不重复发起爬虫请求
                 if (!forceConfig) {
                     val awaited = TvBoxEngine.awaitPrefetchedHome(targetSiteKey)
                     if (awaited != null) {
@@ -188,7 +233,6 @@ internal class VodScreen(
                 val chosen = TvBoxEngine.resolveSite(cfg, targetSiteKey) ?: sites.first()
                 TvBoxEngine.store.selectedSiteKey = chosen.key
 
-                // 自动尝试首选站点；若未指定且首选失败，自动顺延最多 2 个直连站点，确保开箱即看。
                 val candidates = if (targetSiteKey != null) listOf(chosen)
                 else listOf(chosen) + sites.filter { it.isDirectPriority && it.key != chosen.key }.take(2)
                 var loadedPage: VodPage? = null
@@ -217,7 +261,7 @@ internal class VodScreen(
                     config = TvBoxEngine.currentConfig()
                     orderedSites = config?.let { TvBoxEngine.orderedSites(it) }.orEmpty()
                     statusText.visibility = View.VISIBLE
-                    statusText.text = "加载影视失败：${e.message ?: "请点击「切换站点」或「扫码配源」"}"
+                    statusText.text = "加载影视失败：${e.message ?: "请点击「换源」或「扫码推源」"}"
                 }
             }
         }
@@ -232,17 +276,15 @@ internal class VodScreen(
         items = page.items
         currentPage = 1
         hasMore = false
-        siteLabel.text = "站点：${activeSite.name}（共 ${sites.size} 源）"
+        siteTitleBtn.text = "${activeSite.name}（共 ${sites.size} 源）▾"
         statusText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-        if (items.isEmpty()) statusText.text = "该站点首页暂无片单，请点上方分类或切换其他站点"
+        if (items.isEmpty()) statusText.text = "该站点首页暂无推荐片单，请点上方分类或「换源」"
+        updateHomeSectionVisibility()
         renderCategories()
+        renderRecentHistory()
         renderGrid()
-        // 加载完片单后若焦点不在影视内容区内（例如从左栏刚切入或切站重建），焦点直接落回首张海报或顶部按钮
         if (!hasFocus()) {
-            post {
-                val firstCard = (gridContainer.getChildAt(0) as? LinearLayout)?.getChildAt(0)
-                (firstCard ?: firstFocusable).requestFocus()
-            }
+            post { firstFocusable.requestFocus() }
         }
     }
 
@@ -250,13 +292,12 @@ internal class VodScreen(
         val cfg = config ?: return
         val site = currentSite ?: return
         val ticket = ++serial
-        searchModeKeyword = ""
         if (pageNum == 1) {
             selectedCategoryId = tid
             items = emptyList()
             gridContainer.removeAllViews()
-            // 仅就地刷新分类按钮选中态，绝不 removeAllViews 导致焦点弹回左侧导航栏！
             updateCategoryChipVisuals()
+            updateHomeSectionVisibility()
         }
         statusText.visibility = View.VISIBLE
         statusText.text = if (pageNum == 1) "正在加载分类片单…" else "正在加载第 $pageNum 页…"
@@ -287,67 +328,124 @@ internal class VodScreen(
         }
     }
 
-    private fun executeAggregateSearch(keyword: String) {
-        val clean = keyword.trim()
-        if (clean.isEmpty()) return
-        val cfg = config ?: return
-        val ticket = ++serial
-        searchModeKeyword = clean
-        selectedCategoryId = "__search__"
-        items = emptyList()
-        hasMore = false
-        categoryRow.removeAllViews()
-        categoryRow.addView(pill("← 返回站点片单", accent = true) { loadAll(false, currentSite?.key) })
-        gridContainer.removeAllViews()
-        statusText.visibility = View.VISIBLE
-        statusText.text = "正在多站聚合搜索「$clean」…"
-
-        val targets = buildList {
-            currentSite?.takeIf { it.searchable }?.let { add(it) }
-            orderedSites.filter { it.searchable && it.isDirectPriority && it.key != currentSite?.key }
-                .take(7)
-                .forEach { add(it) }
+    private fun updateHomeSectionVisibility() {
+        val isHome = selectedCategoryId.isEmpty()
+        actionCardsRow.visibility = if (isHome) View.VISIBLE else View.GONE
+        if (!isHome) {
+            recentSection.visibility = View.GONE
+            val catName = categories.firstOrNull { it.id == selectedCategoryId }?.name.orEmpty()
+            recommendHeading.text = catName.ifBlank { "分类片单" }
+        } else {
+            recommendHeading.text = "更新推荐"
+            renderRecentHistory()
         }
-        if (targets.isEmpty()) {
-            statusText.text = "当前配置没有支持搜索的站点"
+    }
+
+    private fun renderRecentHistory() {
+        recentRow.removeAllViews()
+        if (selectedCategoryId.isNotEmpty()) {
+            recentSection.visibility = View.GONE
             return
         }
-        val merged = java.util.Collections.synchronizedList(mutableListOf<VodItem>())
-        val remaining = java.util.concurrent.atomic.AtomicInteger(targets.size)
-
-        targets.forEach { site ->
-            searchPool.execute {
-                if (closed || ticket != serial) return@execute
-                val hits = runCatching {
-                    TvBoxEngine.siteClient.search(site, cfg.spider, clean, 1)
-                }.getOrDefault(emptyList())
-                if (hits.isNotEmpty()) {
-                    merged.addAll(hits)
-                }
-                val left = remaining.decrementAndGet()
-                main.post {
-                    if (closed || ticket != serial) return@post
-                    val snapshot = synchronized(merged) { merged.distinctBy { "${it.siteKey}:${it.id}" } }
-                    items = snapshot
-                    if (left > 0) {
-                        statusText.visibility = View.VISIBLE
-                        statusText.text = "正在聚合搜索「$clean」…已找到 ${snapshot.size} 部（剩余 $left 个站点）"
-                    } else {
-                        statusText.visibility = if (snapshot.isEmpty()) View.VISIBLE else View.GONE
-                        if (snapshot.isEmpty()) statusText.text = "未搜到「$clean」相关影视，可换关键词或切换影视配置"
-                    }
-                    if (snapshot.isNotEmpty() || left == 0) renderGrid()
-                }
-            }
+        val history = TvBoxEngine.store.loadHistory().take(5)
+        if (history.isEmpty()) {
+            recentSection.visibility = View.GONE
+            return
         }
+        recentSection.visibility = View.VISIBLE
+        val cols = 5
+        history.forEachIndexed { idx, h ->
+            val card = recentHistoryCard(h)
+            recentRow.addView(
+                card,
+                LayoutParams(0, -2, 1f).apply { if (idx < cols - 1) rightMargin = dp(10) },
+            )
+        }
+        for (i in history.size until cols) {
+            recentRow.addView(View(activity), LayoutParams(0, 1, 1f).apply { if (i < cols - 1) rightMargin = dp(10) })
+        }
+    }
+
+    private fun recentHistoryCard(h: VodHistoryEntry): LinearLayout {
+        val card = LinearLayout(activity).apply {
+            orientation = VERTICAL
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(5), dp(5), dp(5), dp(7))
+        }
+        val coverBox = FrameLayout(activity)
+        val poster = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(TvStyle.raised)
+        }
+        coverBox.addView(poster, FrameLayout.LayoutParams(-1, dp(146)))
+
+        // 左上角站点来源标（对齐图 4）
+        if (h.siteName.isNotBlank()) {
+            val siteBadge = TextView(activity).apply {
+                text = h.siteName.take(8)
+                textSize = 10f
+                maxLines = 1
+                setTextColor(Color.WHITE)
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                background = TvStyle.shape(activity, 0xCC1E293B.toInt(), radius = 5)
+            }
+            coverBox.addView(
+                siteBadge,
+                FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(4), dp(4), 0, 0) },
+            )
+        }
+
+        // 海报底部半透明「上次看到 第X集」条（对齐图 4）
+        val epLabel = h.episodeName.ifBlank { "第${h.episodeIndex + 1}集" }
+        val progressBadge = TextView(activity).apply {
+            text = "上次看到 $epLabel"
+            textSize = 10f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.WHITE)
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            setBackgroundColor(0xC0000000.toInt())
+        }
+        coverBox.addView(progressBadge, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        card.addView(coverBox, LayoutParams(-1, dp(146)).apply { bottomMargin = dp(5) })
+
+        val name = TextView(activity).apply {
+            text = h.title
+            textSize = 13f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(TvStyle.text)
+        }
+        card.addView(name, LayoutParams(-1, -2))
+
+        fun paint(focused: Boolean) {
+            card.background = TvStyle.shape(
+                activity,
+                if (focused) TvStyle.text else TvStyle.surface,
+                border = if (focused) TvStyle.accent else Color.TRANSPARENT,
+                radius = 10,
+            )
+            name.setTextColor(if (focused) TvStyle.background else TvStyle.text)
+        }
+        paint(false)
+        card.setOnFocusChangeListener { _, focused -> paint(focused) }
+        card.setOnClickListener {
+            lastFocusedCard = card
+            openVodDetail(VodItem(h.vodId, h.title, h.cover, "", h.siteKey, h.siteName))
+        }
+        if (h.cover.startsWith("http")) {
+            loadCover(poster, h.cover)
+        }
+        return card
     }
 
     private fun renderCategories() {
         categoryRow.removeAllViews()
-        val recommendChip = categoryChip("推荐", "") {
+        val homeChip = categoryChip("首页", "") {
             if (selectedCategoryId.isNotEmpty()) loadCategory("", 1)
         }
-        categoryRow.addView(recommendChip, LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        categoryRow.addView(homeChip, LayoutParams(-2, -2).apply { rightMargin = dp(8) })
         categories.forEach { cat ->
             val chip = categoryChip(cat.name, cat.id) {
                 if (selectedCategoryId != cat.id) loadCategory(cat.id, 1)
@@ -368,11 +466,11 @@ internal class VodScreen(
         return TextView(activity).apply {
             tag = catId
             text = label
-            textSize = 13f
+            textSize = 14f
             maxLines = 1
             isFocusable = true
             isClickable = true
-            setPadding(dp(13), dp(7), dp(13), dp(7))
+            setPadding(dp(14), dp(7), dp(14), dp(7))
             paintPill(this, focused = false, selected = selectedCategoryId == catId, accent = false)
             setOnFocusChangeListener { _, focused ->
                 paintPill(this, focused = focused, selected = selectedCategoryId == catId, accent = false)
@@ -409,7 +507,7 @@ internal class VodScreen(
                 })
             }
         }
-        if (hasMore && selectedCategoryId.isNotEmpty() && selectedCategoryId != "__search__") {
+        if (hasMore && selectedCategoryId.isNotEmpty()) {
             val more = pill("加载更多（当前第 $currentPage 页）", accent = true) {
                 loadCategory(selectedCategoryId, currentPage + 1)
             }
@@ -439,7 +537,7 @@ internal class VodScreen(
 
     private fun showSitePicker(anchor: View) {
         if (orderedSites.isEmpty()) {
-            tools.info("切换影视站点", "当前尚未加载到影视站点，请点击「扫码配源」检查 TVBox 接口地址。", anchor)
+            tools.info("切换影视站点", "当前尚未加载到影视站点，请点击「扫码推源」检查 TVBox 接口地址。", anchor)
             return
         }
         val labels = orderedSites.map { site ->
@@ -452,34 +550,17 @@ internal class VodScreen(
         })
     }
 
-    private fun showSearchDialog() {
-        val input = EditText(activity).apply {
-            hint = "输入电影 / 电视剧 / 动画片名"
-            setSingleLine(true)
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setText(searchModeKeyword)
-            setTextColor(Color.WHITE)
-            setHintTextColor(0xFF8A96A8.toInt())
+    private fun showFavoritesDialog(anchor: View) {
+        val favs = TvBoxEngine.store.loadFavorites()
+        if (favs.isEmpty()) {
+            tools.info("影视收藏", "暂无收藏影片，点进影片详情页按「☆ 收藏」即可加入。", anchor)
+            return
         }
-        val box = LinearLayout(activity).apply {
-            orientation = VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
-            addView(input, LayoutParams(-1, -2))
-        }
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle("影视聚合搜索")
-            .setView(box)
-            .setPositiveButton("搜索") { _, _ -> executeAggregateSearch(input.text.toString()) }
-            .setNegativeButton("取消", null)
-            .create()
-        input.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                dialog.dismiss()
-                executeAggregateSearch(input.text.toString())
-                true
-            } else false
-        }
-        dialog.show()
+        val labels = favs.map { f -> "${f.title}（${f.siteName}）" }
+        tools.choose("影视收藏（${favs.size} 部）", labels, anchor, { idx ->
+            val f = favs[idx]
+            openVodDetail(VodItem(f.vodId, f.title, f.cover, f.remarks, f.siteKey, f.siteName))
+        })
     }
 
     private fun showHistoryDialog(anchor: View) {
@@ -491,11 +572,46 @@ internal class VodScreen(
         val labels = history.map { h ->
             val ep = h.episodeName.ifBlank { "正片" }
             "${h.title} · $ep（${h.siteName}）"
-        }
+        } + "🗑 清空全部观看记录"
         tools.choose("影视观看历史", labels, anchor, { idx ->
-            val h = history[idx]
-            openVodDetail(VodItem(h.vodId, h.title, h.cover, "", h.siteKey, h.siteName))
+            if (idx == history.size) {
+                TvBoxEngine.store.clearHistory()
+                renderRecentHistory()
+            } else {
+                val h = history[idx]
+                openVodDetail(VodItem(h.vodId, h.title, h.cover, "", h.siteKey, h.siteName))
+            }
         })
+    }
+
+    private fun bigActionCard(icon: String, label: String, onClick: (View) -> Unit): LinearLayout {
+        val box = LinearLayout(activity).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val textTv = TextView(activity).apply {
+            text = "$icon  $label"
+            textSize = 15f
+            maxLines = 1
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        box.addView(textTv, LayoutParams(-2, -2))
+        fun paint(focused: Boolean) {
+            box.background = TvStyle.shape(
+                activity,
+                if (focused) TvStyle.text else TvStyle.surface,
+                border = if (focused) TvStyle.accent else TvStyle.outline,
+                radius = 12,
+            )
+            textTv.setTextColor(if (focused) TvStyle.background else TvStyle.text)
+        }
+        paint(false)
+        box.setOnFocusChangeListener { _, focused -> paint(focused) }
+        box.setOnClickListener { onClick(box) }
+        return box
     }
 
     private fun posterCard(item: VodItem, onClick: () -> Unit): LinearLayout {
@@ -503,24 +619,17 @@ internal class VodScreen(
             orientation = VERTICAL
             isFocusable = true
             isClickable = true
-            setPadding(dp(6), dp(6), dp(6), dp(8))
+            setPadding(dp(5), dp(5), dp(5), dp(8))
         }
         val coverBox = FrameLayout(activity)
         val poster = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(TvStyle.raised)
         }
-        coverBox.addView(poster, FrameLayout.LayoutParams(-1, dp(168)))
-        if (item.remarks.isNotBlank() || searchModeKeyword.isNotBlank()) {
-            val badgeText = buildString {
-                if (searchModeKeyword.isNotBlank() && item.siteName.isNotBlank()) {
-                    append(item.siteName.take(6))
-                    if (item.remarks.isNotBlank()) append(" · ")
-                }
-                append(item.remarks)
-            }
+        coverBox.addView(poster, FrameLayout.LayoutParams(-1, dp(164)))
+        if (item.remarks.isNotBlank()) {
             val badge = TextView(activity).apply {
-                text = badgeText
+                text = item.remarks
                 textSize = 10f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -535,7 +644,7 @@ internal class VodScreen(
                 },
             )
         }
-        card.addView(coverBox, LayoutParams(-1, dp(168)).apply { bottomMargin = dp(6) })
+        card.addView(coverBox, LayoutParams(-1, dp(164)).apply { bottomMargin = dp(6) })
 
         val name = TextView(activity).apply {
             text = item.title

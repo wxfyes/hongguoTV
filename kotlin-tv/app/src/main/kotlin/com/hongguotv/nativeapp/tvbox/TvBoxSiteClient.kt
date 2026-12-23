@@ -65,7 +65,9 @@ internal class TvBoxSiteClient(
         val raw = spider.detailContent(listOf(vodId))
         val root = safeJson(raw)
         val arr = root.optJSONArray("list")
-        val obj = arr?.optJSONObject(0) ?: throw IOException("未获取到影片详情")
+        val obj = arr?.optJSONObject(0)
+            ?: root.takeIf { it.has("vod_play_url") || it.has("vod_name") }
+            ?: throw IOException("未获取到影片详情")
         return parseDetailObject(obj, vodId)
     }
 

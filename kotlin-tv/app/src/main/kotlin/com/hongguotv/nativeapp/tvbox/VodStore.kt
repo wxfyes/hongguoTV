@@ -19,8 +19,18 @@ data class VodHistoryEntry(
     val updatedAt: Long,
 )
 
+data class VodFavoriteEntry(
+    val siteKey: String,
+    val siteName: String,
+    val vodId: String,
+    val title: String,
+    val cover: String,
+    val remarks: String,
+    val savedAt: Long,
+)
+
 /**
- * 独立于红果短剧的影视与直播配置存储（SharedPreferences）。
+ * 独立于红果短剧的影视与直播配置、观看历史、收藏夹与搜索历史存储（SharedPreferences）。
  */
 internal class VodStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("hongguotv_ext_vod_live", Context.MODE_PRIVATE)
@@ -74,6 +84,8 @@ internal class VodStore(context: Context) {
             prefs.edit().putBoolean("show_live_nav", value).apply()
         }
 
+    // ==================== 观看历史 ====================
+
     fun loadHistory(): List<VodHistoryEntry> {
         val raw = prefs.getString("vod_history", "[]").orEmpty()
         val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
@@ -126,6 +138,88 @@ internal class VodStore(context: Context) {
         prefs.edit().putString("vod_history", arr.toString()).apply()
     }
 
+    fun clearHistory() {
+        prefs.edit().remove("vod_history").apply()
+    }
+
     fun historyFor(siteKey: String, vodId: String): VodHistoryEntry? =
         loadHistory().firstOrNull { it.siteKey == siteKey && it.vodId == vodId }
+
+    // ==================== 影视收藏夹 ====================
+
+    fun loadFavorites(): List<VodFavoriteEntry> {
+        val raw = prefs.getString("vod_favorites", "[]").orEmpty()
+        val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+        val out = mutableListOf<VodFavoriteEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val vodId = o.optString("vodId")
+            val title = o.optString("title")
+            if (vodId.isBlank() || title.isBlank()) continue
+            out += VodFavoriteEntry(
+                siteKey = o.optString("siteKey"),
+                siteName = o.optString("siteName"),
+                vodId = vodId,
+                title = title,
+                cover = o.optString("cover"),
+                remarks = o.optString("remarks"),
+                savedAt = o.optLong("savedAt", 0L),
+            )
+        }
+        return out.sortedByDescending { it.savedAt }
+    }
+
+    fun isFavorite(siteKey: String, vodId: String): Boolean =
+        loadFavorites().any { it.siteKey == siteKey && it.vodId == vodId }
+
+    fun toggleFavorite(entry: VodFavoriteEntry): Boolean {
+        val list = loadFavorites().toMutableList()
+        val existed = list.any { it.siteKey == entry.siteKey && it.vodId == entry.vodId }
+        val updated = if (existed) {
+            list.filterNot { it.siteKey == entry.siteKey && it.vodId == entry.vodId }
+        } else {
+            (listOf(entry) + list).take(60)
+        }
+        val arr = JSONArray()
+        updated.forEach { f ->
+            arr.put(
+                JSONObject()
+                    .put("siteKey", f.siteKey)
+                    .put("siteName", f.siteName)
+                    .put("vodId", f.vodId)
+                    .put("title", f.title)
+                    .put("cover", f.cover)
+                    .put("remarks", f.remarks)
+                    .put("savedAt", f.savedAt)
+            )
+        }
+        prefs.edit().putString("vod_favorites", arr.toString()).apply()
+        return !existed
+    }
+
+    // ==================== 搜索历史 ====================
+
+    fun loadSearchHistory(): List<String> {
+        val raw = prefs.getString("vod_search_history", "[]").orEmpty()
+        val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val w = arr.optString(i).trim()
+            if (w.isNotEmpty() && w !in out) out += w
+        }
+        return out
+    }
+
+    fun saveSearchHistory(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        val updated = (listOf(clean) + loadSearchHistory().filterNot { it == clean }).take(20)
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        prefs.edit().putString("vod_search_history", arr.toString()).apply()
+    }
+
+    fun clearSearchHistory() {
+        prefs.edit().remove("vod_search_history").apply()
+    }
 }
