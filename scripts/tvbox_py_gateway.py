@@ -60,8 +60,9 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 _BASE_DIR = os.path.join(CACHE_DIR, "base")
 os.makedirs(_BASE_DIR, exist_ok=True)
 open(os.path.join(_BASE_DIR, "__init__.py"), "w", encoding="utf-8").close()
-open(os.path.join(_BASE_DIR, "spider.py"), "w", encoding="utf-8").write(
-    """# -*- coding: utf-8 -*-
+with open(os.path.join(_BASE_DIR, "spider.py"), "w", encoding="utf-8") as _sf:
+    _sf.write(
+        """# -*- coding: utf-8 -*-
 import re, json, ssl, urllib.request, urllib.parse
 try:
     import requests as _rq
@@ -120,9 +121,8 @@ class Spider:
     def getProxyUrl(self, local=True): return "http://127.0.0.1:9978/proxy"
     def setCache(self, k, v): self._cache[k] = v
     def getCache(self, k): return self._cache.get(k)
-""",
-    encoding="utf-8",
-)
+"""
+    )
 if CACHE_DIR not in sys.path:
     sys.path.insert(0, CACHE_DIR)
 
