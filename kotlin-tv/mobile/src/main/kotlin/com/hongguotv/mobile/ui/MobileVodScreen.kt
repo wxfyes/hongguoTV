@@ -116,6 +116,7 @@ import com.hongguotv.core.vod.VodSkipPolicy
 import com.hongguotv.mobile.tvbox.MobileTvBoxConfig
 import com.hongguotv.mobile.tvbox.MobileTvBoxRuntime
 import com.hongguotv.mobile.tvbox.MobileTvBoxSite
+import com.hongguotv.mobile.tvbox.MobileWebSniffer
 import java.io.Closeable
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -145,7 +146,10 @@ class MobileVodController(
     private val racePool = Executors.newFixedThreadPool(3) { r ->
         Thread(r, "mobile-vod-race").apply { isDaemon = true }
     }
+    private val sniffer = MobileWebSniffer(appContext)
     private val playGen = AtomicInteger(0)
+    private var lastPlayResult: VodPlayResult? = null
+    private var sniffTriedForCurrent = false
 
     var config by mutableStateOf<MobileTvBoxConfig?>(null)
     var sites by mutableStateOf<List<MobileTvBoxSite>>(emptyList())
@@ -241,6 +245,30 @@ class MobileVodController(
 
         override fun onPlayerError(error: PlaybackException) {
             timeoutJob?.cancel()
+            val prev = lastPlayResult
+            // 若未嗅探过且直接播放失败（例如光影等站返回了网页而非直链导致 PARSING_MANIFEST_MALFORMED），自动 WebView 嗅探兜底一次！
+            if (!sniffTriedForCurrent && prev != null && prev.url.startsWith("http") && !prev.url.contains("127.0.0.1")) {
+                sniffTriedForCurrent = true
+                val ticket = playGen.get()
+                playStatusText = "正在网页嗅探真实播放地址…"
+                sniffer.sniff(prev.url, prev.headers) { sniffed ->
+                    scope.launch {
+                        if (ticket != playGen.get()) return@launch
+                        if (sniffed != null && sniffed.url.isNotBlank()) {
+                            startMediaPlayback(sniffed, ticket)
+                        } else {
+                            val site = activeSite
+                            val route = detail?.routes?.getOrNull(routeIndex)
+                            if (site != null && route != null) VodRouteHealthCache.markFailure(site.key, route.flag)
+                            if (!tryFallbackNextRoute()) {
+                                playError = "播放失败（${error.errorCodeName}），请切换线路或站点"
+                                playStatusText = ""
+                            }
+                        }
+                    }
+                }
+                return
+            }
             val site = activeSite
             val route = detail?.routes?.getOrNull(routeIndex)
             if (site != null && route != null) VodRouteHealthCache.markFailure(site.key, route.flag)
@@ -449,6 +477,7 @@ class MobileVodController(
     fun closeVod() {
         saveProgressNow(force = true)
         playGen.incrementAndGet()
+        sniffer.cancel()
         detailJob?.cancel()
         timeoutJob?.cancel()
         tickerJob?.cancel()
@@ -562,6 +591,9 @@ class MobileVodController(
         triedRoutes += rIdx
         introAppliedForEpisode = false
         outroTriggeredForEpisode = false
+        sniffTriedForCurrent = false
+        lastPlayResult = null
+        sniffer.cancel()
         playError = null
         playStatusText = "正在解析「${route.flag} · ${ep.name}」…"
         val ticket = playGen.incrementAndGet()
@@ -585,6 +617,24 @@ class MobileVodController(
 
     private fun startMediaPlayback(res: VodPlayResult, ticket: Int) {
         if (ticket != playGen.get()) return
+        if (res.needsSniff && !sniffTriedForCurrent) {
+            sniffTriedForCurrent = true
+            playStatusText = "正在网页嗅探视频地址…"
+            sniffer.sniff(res.url, res.headers) { sniffed ->
+                scope.launch {
+                    if (ticket != playGen.get()) return@launch
+                    if (sniffed != null && sniffed.url.isNotBlank()) {
+                        startMediaPlayback(sniffed, ticket)
+                    } else if (!tryFallbackNextRoute()) {
+                        playError = "网页嗅探超时，请切换线路或站点"
+                        playStatusText = ""
+                    }
+                }
+            }
+            return
+        }
+        lastPlayResult = res
+        sniffTriedForCurrent = res.needsSniff
         playStatusText = "正在缓冲播放…"
         val okFactory = OkHttpDataSource.Factory(MobileTvBoxRuntime.http).apply {
             val safeHeaders = LinkedHashMap(res.headers)
@@ -594,10 +644,12 @@ class MobileVodController(
         val dataSourceFactory = DefaultDataSource.Factory(appContext, okFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(res.url))
-        val lower = res.url.lowercase()
+        val lowerPath = res.url.lowercase().substringBefore('?')
         when {
-            lower.contains(".m3u8") || lower.contains("mpegurl") -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            lower.contains(".mpd") -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+            lowerPath.endsWith(".m3u8") || res.url.startsWith("data:application/vnd.apple.mpegurl", true) ->
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            lowerPath.endsWith(".mpd") ->
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
         }
         exoPlayer.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()))
         exoPlayer.playbackParameters = PlaybackParameters(playbackRate)
@@ -732,6 +784,7 @@ class MobileVodController(
         timeoutJob?.cancel()
         detailJob?.cancel()
         loadJob?.cancel()
+        sniffer.cancel()
         racePool.shutdownNow()
         runCatching { exoPlayer.release() }
         scope.cancel()

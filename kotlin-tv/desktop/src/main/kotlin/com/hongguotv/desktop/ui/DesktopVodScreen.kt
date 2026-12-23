@@ -37,9 +37,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -156,8 +158,17 @@ class DesktopVodController(private val vm: DesktopViewModel) {
     }
 
     private fun rebuildSites() {
-        val custom = vm.store.loadCustomVodSites()
-        sites = (custom + MacCmsClient.DEFAULT_SITES).distinctBy { it.api }
+        val custom = vm.store.loadCustomVodSites().sortedBy { s ->
+            val n = s.name
+            when {
+                n.contains("🔞") || n.contains("成人") || n.contains("吃瓜") -> 2
+                n.contains("听书") || n.contains("音乐") -> 1
+                else -> 0
+            }
+        }
+        val normalCustom = custom.filterNot { it.name.contains("🔞") || it.name.contains("成人") || it.name.contains("吃瓜") }
+        val adultCustom = custom.filter { it.name.contains("🔞") || it.name.contains("成人") || it.name.contains("吃瓜") }
+        sites = (normalCustom + MacCmsClient.DEFAULT_SITES + adultCustom).distinctBy { it.api }
     }
 
     fun refreshLocalLists() {
@@ -623,6 +634,9 @@ fun DesktopVodScreen(vm: DesktopViewModel) {
 @Composable
 private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var showSitePickerDialog by remember { mutableStateOf(false) }
+    val siteScrollState = rememberScrollState()
+    val uiScope = androidx.compose.runtime.rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize().background(CinemaColors.Bg)) {
         // 顶部站点切换 + 自定义源 + 刷新
@@ -646,6 +660,11 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
                 )
             }
             Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = { showSitePickerDialog = true }, shape = RoundedCornerShape(8.dp)) {
+                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp), tint = CinemaColors.Gold)
+                Spacer(Modifier.width(4.dp))
+                Text("切换站点 (${ctrl.sites.size})", color = CinemaColors.Gold, fontSize = 12.sp)
+            }
             OutlinedButton(onClick = { showAddDialog = true }, shape = RoundedCornerShape(8.dp)) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = CinemaColors.TextPrimary)
                 Spacer(Modifier.width(4.dp))
@@ -657,15 +676,33 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
         }
 
         if (ctrl.subView == DesktopVodSubView.HALL) {
-            // 站点横排
+            // 站点横排（自带左右滚动箭头，鼠标点击即可轻松翻看全部站点）
             Row(
-                modifier = Modifier.fillMaxWidth().background(CinemaColors.Sidebar).horizontalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().background(CinemaColors.Sidebar).padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                ctrl.sites.forEach { site ->
-                    SelectablePill(site.name, selected = ctrl.activeSite?.key == site.key) {
-                        ctrl.switchSite(site)
+                IconButton(
+                    onClick = { uiScope.launch { siteScrollState.animateScrollTo((siteScrollState.value - 360).coerceAtLeast(0)) } },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "向左滚动", tint = CinemaColors.TextSecondary)
+                }
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(siteScrollState),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ctrl.sites.forEach { site ->
+                        val label = if (site.isPythonSpider) "${site.name} [PY]" else site.name
+                        SelectablePill(label, selected = ctrl.activeSite?.key == site.key) {
+                            ctrl.switchSite(site)
+                        }
                     }
+                }
+                IconButton(
+                    onClick = { uiScope.launch { siteScrollState.animateScrollTo((siteScrollState.value + 360).coerceAtMost(siteScrollState.maxValue)) } },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = "向右滚动", tint = CinemaColors.TextSecondary)
                 }
             }
             if (ctrl.categories.isNotEmpty()) {
@@ -807,6 +844,53 @@ private fun DesktopVodHallView(vm: DesktopViewModel, ctrl: DesktopVodController)
                 }
             }
         }
+    }
+
+    if (showSitePickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showSitePickerDialog = false },
+            containerColor = CinemaColors.Surface,
+            title = { Text("全部影视站点（共 ${ctrl.sites.size} 个）", color = CinemaColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.width(540.dp).height(380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ctrl.sites.chunked(3).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { site ->
+                                val selected = site.key == ctrl.activeSite?.key
+                                val tag = if (site.isPythonSpider) "PY" else if (site.isCustom) "自定义" else "内置"
+                                Column(
+                                    modifier = Modifier.weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) CinemaColors.AccentSoft else CinemaColors.SurfaceElevated)
+                                        .border(1.dp, if (selected) CinemaColors.Accent else CinemaColors.Border, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showSitePickerDialog = false
+                                            ctrl.subView = DesktopVodSubView.HALL
+                                            ctrl.switchSite(site, force = true)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Text(
+                                        text = site.name,
+                                        color = if (selected) CinemaColors.Accent else CinemaColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(tag, color = CinemaColors.TextMuted, fontSize = 10.sp)
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSitePickerDialog = false }) { Text("关闭", color = CinemaColors.TextSecondary) } },
+        )
     }
 
     if (showAddDialog) {

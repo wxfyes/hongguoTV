@@ -16,7 +16,10 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.security.MessageDigest
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -41,6 +44,9 @@ class PythonSpiderRunner(
         .build()
 
     private val lock = Any()
+    private val ioExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "hongguo-py-bridge-io").apply { isDaemon = true }
+    }
     private var pythonCmd: List<String>? = null
     private var process: Process? = null
     private var writer: BufferedWriter? = null
@@ -178,7 +184,20 @@ class PythonSpiderRunner(
             w.write(req.toString())
             w.newLine()
             w.flush()
-            val respLine = r.readLine() ?: throw IOException("Python 桥接进程已退出，请重试")
+            val future = ioExecutor.submit(Callable { r.readLine() })
+            val respLine = try {
+                future.get(16, TimeUnit.SECONDS)
+            } catch (_: TimeoutException) {
+                future.cancel(true)
+                resetProcessLocked()
+                throw IOException("该 Python 站点响应超时（16秒），已自动重置引擎，请换其他站点")
+            } catch (e: Exception) {
+                resetProcessLocked()
+                throw IOException("读取 Python 爬虫返回失败：${e.cause?.message ?: e.message}")
+            } ?: run {
+                resetProcessLocked()
+                throw IOException("Python 桥接进程已退出，请重试")
+            }
             val respObj = JSONObject(respLine)
             if (!respObj.optBoolean("ok", false)) {
                 throw IOException(respObj.optString("error").ifBlank { "Python 爬虫执行失败" })
@@ -190,7 +209,6 @@ class PythonSpiderRunner(
                 else -> JSONObject()
             }
         } catch (e: IOException) {
-            // 若管道断开则清理进程句柄，下次调用自动拉起新进程
             if (process?.isAlive != true) resetProcessLocked()
             throw e
         }
@@ -253,6 +271,7 @@ class PythonSpiderRunner(
     override fun close() {
         closed = true
         synchronized(lock) { resetProcessLocked() }
+        ioExecutor.shutdownNow()
     }
 
     private fun parseCategories(arr: JSONArray?): List<VodCategory> {
@@ -409,11 +428,30 @@ class PythonSpiderRunner(
 
         private val BRIDGE_PY = """
             # -*- coding: utf-8 -*-
-            import sys, os, json, importlib.util, traceback, io
+            import sys, os, json, socket, importlib.util, traceback, io
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            socket.setdefaulttimeout(8)
             try:
                 import urllib3
                 urllib3.disable_warnings()
+            except Exception:
+                pass
+            # 强制为所有爬虫的 requests 请求加上 8 秒超时上限与禁用无效证书报错，彻底防止坏站挂死整个桥接进程
+            try:
+                import requests as _rq_patch
+                _orig_session_request = _rq_patch.Session.request
+                def _bounded_request(self, method, url, *args, **kwargs):
+                    t = kwargs.get("timeout")
+                    if t is None:
+                        kwargs["timeout"] = 8
+                    elif isinstance(t, (int, float)) and t > 9:
+                        kwargs["timeout"] = 9
+                    elif isinstance(t, tuple) and len(t) == 2:
+                        kwargs["timeout"] = (min(t[0] or 8, 8), min(t[1] or 9, 9))
+                    if "verify" not in kwargs:
+                        kwargs["verify"] = False
+                    return _orig_session_request(self, method, url, *args, **kwargs)
+                _rq_patch.Session.request = _bounded_request
             except Exception:
                 pass
 

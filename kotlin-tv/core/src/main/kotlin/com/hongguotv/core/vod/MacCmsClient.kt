@@ -401,7 +401,16 @@ object MacCmsConfigImporter {
                 skipped++
             }
         }
-        return ImportResult(out.distinctBy { it.api }, skipped)
+        // 智能排序：正常追剧/影视站点排在前面，18+/吃瓜/听书自动沉在后面（仍全部保留）
+        val sorted = out.distinctBy { it.api }.sortedBy { s ->
+            val n = s.name
+            when {
+                n.contains("🔞") || n.contains("成人") || n.contains("吃瓜") -> 2
+                n.contains("听书") || n.contains("音乐") -> 1
+                else -> 0
+            }
+        }
+        return ImportResult(sorted, skipped)
     }
 
     private fun resolveRelative(baseUrl: String, target: String): String {
