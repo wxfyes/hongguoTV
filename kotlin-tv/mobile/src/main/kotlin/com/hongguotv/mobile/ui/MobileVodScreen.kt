@@ -99,6 +99,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -150,6 +151,8 @@ class MobileVodController(
     private val playGen = AtomicInteger(0)
     private var lastPlayResult: VodPlayResult? = null
     private var sniffTriedForCurrent = false
+    private var mimeFallbackTriedForCurrent = false
+    private var lastAppliedMime: String? = null
 
     var config by mutableStateOf<MobileTvBoxConfig?>(null)
     var sites by mutableStateOf<List<MobileTvBoxSite>>(emptyList())
@@ -197,7 +200,8 @@ class MobileVodController(
     private var tickerJob: Job? = null
 
     val exoPlayer: ExoPlayer by lazy {
-        ExoPlayer.Builder(appContext).build().apply {
+        val renderersFactory = DefaultRenderersFactory(appContext).setEnableDecoderFallback(true)
+        ExoPlayer.Builder(appContext, renderersFactory).build().apply {
             playWhenReady = true
             addListener(playerListener)
         }
@@ -246,6 +250,24 @@ class MobileVodController(
         override fun onPlayerError(error: PlaybackException) {
             timeoutJob?.cancel()
             val prev = lastPlayResult
+            // 9978 去广告本地代理或无后缀 CDN 常返回 m3u8 文本却无 .m3u8 路径后缀，触发 CONTAINER_UNSUPPORTED 时原地切 HLS 重播一次
+            if (!mimeFallbackTriedForCurrent && prev != null) {
+                if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+                    lastAppliedMime != MimeTypes.APPLICATION_M3U8
+                ) {
+                    mimeFallbackTriedForCurrent = true
+                    startMediaPlayback(prev, playGen.get(), forceMime = MimeTypes.APPLICATION_M3U8)
+                    return
+                }
+                if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED &&
+                    lastAppliedMime == MimeTypes.APPLICATION_M3U8 &&
+                    prev.url.contains("127.0.0.1")
+                ) {
+                    mimeFallbackTriedForCurrent = true
+                    startMediaPlayback(prev, playGen.get(), forceMime = "")
+                    return
+                }
+            }
             // 若未嗅探过且直接播放失败（例如光影等站返回了网页而非直链导致 PARSING_MANIFEST_MALFORMED），自动 WebView 嗅探兜底一次！
             if (!sniffTriedForCurrent && prev != null && prev.url.startsWith("http") && !prev.url.contains("127.0.0.1")) {
                 sniffTriedForCurrent = true
@@ -592,6 +614,8 @@ class MobileVodController(
         introAppliedForEpisode = false
         outroTriggeredForEpisode = false
         sniffTriedForCurrent = false
+        mimeFallbackTriedForCurrent = false
+        lastAppliedMime = null
         lastPlayResult = null
         sniffer.cancel()
         playError = null
@@ -615,7 +639,7 @@ class MobileVodController(
         }
     }
 
-    private fun startMediaPlayback(res: VodPlayResult, ticket: Int) {
+    private fun startMediaPlayback(res: VodPlayResult, ticket: Int, forceMime: String? = null) {
         if (ticket != playGen.get()) return
         if (res.needsSniff && !sniffTriedForCurrent) {
             sniffTriedForCurrent = true
@@ -624,6 +648,7 @@ class MobileVodController(
                 scope.launch {
                     if (ticket != playGen.get()) return@launch
                     if (sniffed != null && sniffed.url.isNotBlank()) {
+                        mimeFallbackTriedForCurrent = false
                         startMediaPlayback(sniffed, ticket)
                     } else if (!tryFallbackNextRoute()) {
                         playError = "网页嗅探超时，请切换线路或站点"
@@ -634,22 +659,38 @@ class MobileVodController(
             return
         }
         lastPlayResult = res
-        sniffTriedForCurrent = res.needsSniff
-        playStatusText = "正在缓冲播放…"
-        val okFactory = OkHttpDataSource.Factory(MobileTvBoxRuntime.http).apply {
-            val safeHeaders = LinkedHashMap(res.headers)
-            if (!safeHeaders.containsKey("User-Agent")) safeHeaders["User-Agent"] = com.hongguotv.core.vod.VodUrlUtils.CHROME_UA
-            setDefaultRequestProperties(safeHeaders)
+        if (forceMime == null) {
+            sniffTriedForCurrent = res.needsSniff
+            mimeFallbackTriedForCurrent = false
         }
+        playStatusText = "正在缓冲播放…"
+        val safeHeaders = LinkedHashMap(com.hongguotv.core.vod.VodUrlUtils.sanitizeHttpHeaders(res.headers))
+        val ua = safeHeaders["User-Agent"] ?: safeHeaders["user-agent"] ?: com.hongguotv.core.vod.VodUrlUtils.CHROME_UA
+        val okFactory = OkHttpDataSource.Factory(MobileTvBoxRuntime.http)
+            .setUserAgent(ua)
+            .apply {
+                if (safeHeaders.isNotEmpty()) setDefaultRequestProperties(safeHeaders)
+            }
         val dataSourceFactory = DefaultDataSource.Factory(appContext, okFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-        val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(res.url))
-        val lowerPath = res.url.lowercase().substringBefore('?')
-        when {
-            lowerPath.endsWith(".m3u8") || res.url.startsWith("data:application/vnd.apple.mpegurl", true) ->
-                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            lowerPath.endsWith(".mpd") ->
-                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+        val trimmedUrl = res.url.trim()
+        val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(trimmedUrl))
+        val lowerUrl = trimmedUrl.lowercase()
+        val resolvedMime: String? = when {
+            forceMime != null -> forceMime.takeIf { it.isNotEmpty() }
+            lowerUrl.contains(".m3u8") ||
+                lowerUrl.contains("mpegurl") ||
+                lowerUrl.startsWith("data:application/vnd.apple.mpegurl") ||
+                lowerUrl.startsWith("data:application/x-mpegurl") ||
+                (lowerUrl.contains("127.0.0.1") && (lowerUrl.contains("m3u8") || lowerUrl.contains("do=m3u8") || lowerUrl.contains("type=m3u8"))) ->
+                MimeTypes.APPLICATION_M3U8
+            lowerUrl.substringBefore('?').endsWith(".mpd") ->
+                MimeTypes.APPLICATION_MPD
+            else -> null
+        }
+        lastAppliedMime = resolvedMime
+        if (resolvedMime != null) {
+            mediaItemBuilder.setMimeType(resolvedMime)
         }
         exoPlayer.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()))
         exoPlayer.playbackParameters = PlaybackParameters(playbackRate)
@@ -658,7 +699,7 @@ class MobileVodController(
 
         timeoutJob?.cancel()
         timeoutJob = scope.launch {
-            delay(7_500L)
+            delay(9_500L)
             if (ticket == playGen.get() && exoPlayer.playbackState != Player.STATE_READY) {
                 val site = activeSite
                 val route = detail?.routes?.getOrNull(routeIndex)

@@ -74,6 +74,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -138,7 +139,8 @@ class MobileLiveController(
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(2_500, 12_000, 500, 1_000)
             .build()
-        ExoPlayer.Builder(appContext).setLoadControl(loadControl).build().apply {
+        val renderersFactory = DefaultRenderersFactory(appContext).setEnableDecoderFallback(true)
+        ExoPlayer.Builder(appContext, renderersFactory).setLoadControl(loadControl).build().apply {
             playWhenReady = true
             addListener(playerListener)
         }
