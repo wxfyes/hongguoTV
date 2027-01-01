@@ -119,9 +119,9 @@ final class ImmersiveFeedPlayer: ObservableObject {
                     }
                 }
 
-                let rends = try await HongguoAPI.shared.fetchPlaybackRenditions(episodeId: firstEp)
+                let rends = try await HongguoAPI.shared.fetchStreamLadder(episodeId: firstEp)
                 if Task.isCancelled { return }
-                guard let chosen = HongguoAPI.chooseRendition(rends, maxQuality: maxQuality) else {
+                guard let chosen = HongguoAPI.shared.selectRendition(from: rends, maxQuality: maxQuality) else {
                     throw HongguoAPIError.message("未找到可播放清晰度")
                 }
                 let info = StreamInfo(url: chosen.url, key: chosen.key, quality: chosen.qualityLabel)
