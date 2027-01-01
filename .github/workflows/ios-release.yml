@@ -1,0 +1,171 @@
+name: Build and Publish iOS Unsigned IPA
+
+on:
+  push:
+    tags: ['ios-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'iOS version (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios:
+    if: github.repository == 'wxfyes/hongguoTV'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#ios-v}"
+          else
+            v="${{ github.event.inputs.version }}"
+            v="${v:-1.0.0}"
+          fi
+          IFS='.' read -r maj min pat <<< "$v"
+          code=$(( (${maj:-1} * 10000) + (${min:-0} * 100) + ${pat:-0} ))
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Resolved iOS version=$v build=$code"
+
+      - name: Install XcodeGen and generate Xcode project
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          python3 - <<PYEOF
+          from pathlib import Path
+          import re
+          p = Path("ios-native/project.yml")
+          txt = p.read_text(encoding="utf-8")
+          txt = re.sub(r'MARKETING_VERSION:\s*"[^"]+"', 'MARKETING_VERSION: "${{ steps.ver.outputs.version }}"', txt)
+          txt = re.sub(r'CURRENT_PROJECT_VERSION:\s*"[^"]+"', 'CURRENT_PROJECT_VERSION: "${{ steps.ver.outputs.code }}"', txt)
+          p.write_text(txt, encoding="utf-8")
+          PYEOF
+          cd ios-native
+          xcodegen generate
+
+      - name: Run protocol golden-vector XCTests on iOS Simulator
+        run: |
+          set -euo pipefail
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for rt, devs in data.get("devices", {}).items():
+              if "iOS" not in rt:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((rt, d["name"], d["udid"]))
+          candidates.sort(reverse=True)
+          if not candidates:
+              sys.exit(1)
+          print(candidates[0][2])
+          ')
+          echo "Using iOS Simulator UDID: $SIM_ID"
+          cd ios-native
+          xcodebuild test \
+            -project HongguoIOS.xcodeproj \
+            -scheme HongguoIOS \
+            -destination "platform=iOS Simulator,id=${SIM_ID}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Build unsigned arm64 Release IPA
+        run: |
+          set -euo pipefail
+          BUILD_DIR="$RUNNER_TEMP/ios-release-build"
+          mkdir -p "$BUILD_DIR"
+          cd ios-native
+          xcodebuild build \
+            -project HongguoIOS.xcodeproj \
+            -scheme HongguoIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CONFIGURATION_BUILD_DIR="$BUILD_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+          APP_PATH="$BUILD_DIR/HongguoIOS.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" "$APP_PATH/Info.plist"
+
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p ios-dist "$RUNNER_TEMP/ipa-stage/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa-stage/Payload/HongguoIOS.app"
+          VER="${{ steps.ver.outputs.version }}"
+          IPA_NAME="HongguoTV-iOS-${VER}-unsigned.ipa"
+          (cd "$RUNNER_TEMP/ipa-stage" && zip -qry "$GITHUB_WORKSPACE/ios-dist/${IPA_NAME}" Payload)
+          (cd ios-dist && shasum -a 256 *.ipa > SHA256SUMS)
+          ls -lh ios-dist
+
+      - name: Publish non-latest iOS Release and ios-latest updater metadata
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'ios-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          NOTES=$(cat <<EOF
+          红果短剧 iOS 原生版 v${VER}（纯 Swift / SwiftUI，iOS 15.0+，通用未签名 IPA）
+
+          - 纯原生极速轻量（零第三方依赖），4G/5G 外出独立运行，支持画中画（PiP）与后台音频
+          - 完整红果短剧核心协议：推荐流、8 维分类筛选、4 大榜单、实时联想搜索、全量分集与相关季、滚动弹幕与评论
+          - 内置本地 127.0.0.1 HTTP 206 Range 实时解密服务（AVPlayer 原生硬解秒播、丝滑拖拽进度、单击居中半透明暂停/播放、双击纯净全屏）
+          - 跨季自动无感连播与相似题材续播，完整支持官网扫码 / 一键跳转官方红果 App 授权与云端收藏/历史同步
+          - 内置国内免外网检查更新（gh-proxy.org 高速直连通道）
+          - 安装方式：使用巨魔（TrollStore）、轻松签、全能签、爱思助手或 SideStore 直接导入安装
+          EOF
+          )
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "${{ github.repository }}" ios-dist/* --clobber
+          else
+            gh release create "$TAG" --repo "${{ github.repository }}" --latest=false \
+              --title "红果短剧 iOS 原生版 v${VER}" --notes "$NOTES" ios-dist/*
+          fi
+
+          IPA_NAME="HongguoTV-iOS-${VER}-unsigned.ipa"
+          IPA_SIZE=$(stat -f%z "ios-dist/${IPA_NAME}")
+          python3 - <<PYEOF > ios-dist/ios-update.json
+          import json
+          data = {
+            "version": "${VER}",
+            "tag": "${TAG}",
+            "ipaName": "${IPA_NAME}",
+            "ipaUrl": "https://github.com/${{ github.repository }}/releases/download/${TAG}/${IPA_NAME}",
+            "sizeBytes": int("${IPA_SIZE}"),
+            "notes": """${NOTES}""".strip(),
+          }
+          print(json.dumps(data, ensure_ascii=False, indent=2))
+          PYEOF
+          if gh release view "ios-latest" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "ios-latest" --repo "${{ github.repository }}" ios-dist/ios-update.json --clobber
+          else
+            gh release create "ios-latest" --repo "${{ github.repository }}" --latest=false \
+              --title "红果 iOS 原生版 更新通道元数据" --notes "供 iOS 端国内免外网自动检查更新使用（非 TV 端）" ios-dist/ios-update.json
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: ios-dist/*

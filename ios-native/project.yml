@@ -1,0 +1,66 @@
+name: HongguoIOS
+options:
+  bundleIdPrefix: com.family
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "10000"
+    ENABLE_BITCODE: NO
+
+targets:
+  HongguoIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources/Assets.xcassets
+    dependencies:
+      - sdk: libz.tbd
+    settings:
+      base:
+        PRODUCT_NAME: HongguoIOS
+        PRODUCT_BUNDLE_IDENTIFIER: com.family.hongguoios
+        INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_EMIT_LOC_STRINGS: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+
+  HongguoIOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: HongguoIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.family.hongguoios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/HongguoIOS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HongguoIOS"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+
+schemes:
+  HongguoIOS:
+    build:
+      targets:
+        HongguoIOS: all
+        HongguoIOSTests: [test]
+    test:
+      targets:
+        - HongguoIOSTests
