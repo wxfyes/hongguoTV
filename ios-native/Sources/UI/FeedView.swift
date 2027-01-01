@@ -113,7 +113,7 @@ final class ImmersiveFeedPlayer: ObservableObject {
 
                 // Load danmaku in background
                 Task { [weak self] in
-                    let dm = await HongguoAPI.shared.fetchDanmaku(seriesId: series.id, episodeId: firstEp)
+                    let dm = await HongguoAPI.shared.fetchDanmaku(seriesId: series.id, episodeId: firstEp, durationMs: 180_000)
                     await MainActor.run {
                         if self?.mountedSeriesId == series.id { self?.danmakuItems = dm }
                     }
