@@ -12,6 +12,8 @@ struct PlaybackLaunch: Identifiable {
 
 @MainActor
 final class AppState: ObservableObject {
+    @Published var selectedTab: MainTab = .drama
+
     // MARK: - Feed
     @Published var feedChannel: FeedChannel = .recommend
     @Published var feedItems: [Series] = []
@@ -65,6 +67,9 @@ final class AppState: ObservableObject {
     private var toastTask: Task<Void, Never>?
 
     init() {
+        let loadedSettings = LocalStore.shared.loadSettings()
+        self.settings = loadedSettings
+        self.selectedTab = MainTab(rawValue: loadedSettings.startTab) ?? .drama
         self.credentials = LocalStore.shared.loadCredentials()
         self.cloudProfile = LocalStore.shared.loadProfile()
         self.localHistory = LocalStore.shared.loadHistory()

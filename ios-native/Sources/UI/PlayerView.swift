@@ -60,7 +60,8 @@ final class ShortDramaPlayerController: ObservableObject {
     @Published var danmakuItems: [DanmakuItem] = []
     @Published var comments: [PublicCommentItem] = []
     @Published var commentsLoading = false
-    @Published var fillScreen = false
+    @Published var fillScreen: Bool
+    @Published var swipeHint: String?
 
     var pipController: AVPictureInPictureController?
     private var timeObserver: Any?
@@ -86,6 +87,7 @@ final class ShortDramaPlayerController: ObservableObject {
         self.showDanmaku = settings.showDanmaku
         self.maxQuality = settings.maxQuality
         self.autoPlayNextDrama = settings.autoPlayNextDrama
+        self.fillScreen = settings.fillPortraitScreen
 
         setupObservers()
     }
@@ -368,7 +370,7 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
             }
 
-            // Gesture Layer: Single-tap pause/play + Double-tap clean fullscreen
+            // Gesture Layer: Single-tap pause/play + Double-tap clean fullscreen + Vertical swipe switch episode
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
@@ -377,6 +379,58 @@ struct PlayerView: View {
                 .onTapGesture(count: 1) {
                     ctrl.handleSingleTap()
                 }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 32)
+                        .onChanged { value in
+                            let dx = abs(value.translation.width)
+                            let dy = value.translation.height
+                            if abs(dy) > dx && abs(dy) > 36 {
+                                if dy < 0 {
+                                    ctrl.swipeHint = ctrl.episodeIndex + 1 < ctrl.detail.episodes.count
+                                        ? "↑ 松手切换第 \(ctrl.episodeIndex + 2) 集"
+                                        : "↑ 已是最后一集"
+                                } else {
+                                    ctrl.swipeHint = ctrl.episodeIndex > 0
+                                        ? "↓ 松手返回第 \(ctrl.episodeIndex) 集"
+                                        : "↓ 已是第 1 集"
+                                }
+                            } else {
+                                ctrl.swipeHint = nil
+                            }
+                        }
+                        .onEnded { value in
+                            let dx = abs(value.translation.width)
+                            let dy = value.translation.height
+                            ctrl.swipeHint = nil
+                            guard abs(dy) > dx, abs(dy) > 68 else { return }
+                            if dy < 0 {
+                                if ctrl.episodeIndex + 1 < ctrl.detail.episodes.count {
+                                    appState.showToast("切换至第 \(ctrl.episodeIndex + 2) 集")
+                                    ctrl.playEpisode(index: ctrl.episodeIndex + 1)
+                                } else {
+                                    appState.showToast("已是最后一集")
+                                }
+                            } else {
+                                if ctrl.episodeIndex > 0 {
+                                    appState.showToast("返回第 \(ctrl.episodeIndex) 集")
+                                    ctrl.playEpisode(index: ctrl.episodeIndex - 1)
+                                } else {
+                                    appState.showToast("已是第 1 集")
+                                }
+                            }
+                        }
+                )
+
+            if let hint = ctrl.swipeHint {
+                Text(hint)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(Color.black.opacity(0.68))
+                    .clipShape(Capsule())
+                    .allowsHitTesting(false)
+            }
 
             // Centered Translucent Play/Pause Indicator (visible in both normal & clean fullscreen)
             if ctrl.showCenterPauseGlyph || (!ctrl.isPlaying && !ctrl.isLoading && ctrl.errorMessage == nil) {
@@ -486,7 +540,7 @@ struct PlayerView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
                     .lineLimit(1)
-                Text("第 \(ctrl.episodeIndex + 1) / \(ctrl.detail.episodes.count) 集 · \(ctrl.activeQualityLabel)")
+                Text("第 \(ctrl.episodeIndex + 1) / \(ctrl.detail.episodes.count) 集 · \(ctrl.activeQualityLabel) · 上下滑切集")
                     .font(.caption2)
                     .foregroundColor(.white.opacity(0.78))
             }
@@ -494,7 +548,20 @@ struct PlayerView: View {
             Spacer()
 
             Button {
+                appState.toggleFavorite(ctrl.detail.series)
+            } label: {
+                let fav = appState.isFavorite(ctrl.detail.series.id)
+                Image(systemName: fav ? "bookmark.fill" : "bookmark")
+                    .font(.subheadline)
+                    .foregroundColor(fav ? CinemaTheme.gold : .white)
+                    .frame(width: 34, height: 34)
+                    .background(Color.black.opacity(0.45))
+                    .clipShape(Circle())
+            }
+
+            Button {
                 ctrl.fillScreen.toggle()
+                appState.updateSettings { $0.fillPortraitScreen = ctrl.fillScreen }
             } label: {
                 Image(systemName: ctrl.fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     .font(.subheadline)

@@ -182,9 +182,23 @@ struct AccountView: View {
 
     private var settingsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("播放设置")
+            Text("启动与播放设置")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(CinemaTheme.textSecondary)
+
+            HStack {
+                Text("启动默认页面").foregroundColor(.white).font(.subheadline)
+                Spacer()
+                Picker("启动页", selection: Binding(
+                    get: { appState.settings.startTab },
+                    set: { tab in appState.updateSettings { $0.startTab = tab } }
+                )) {
+                    Text("短剧").tag(MainTab.drama.rawValue)
+                    Text("影视").tag(MainTab.vod.rawValue)
+                    Text("直播").tag(MainTab.live.rawValue)
+                }
+                .pickerStyle(.menu)
+            }
 
             HStack {
                 Text("默认最高画质").foregroundColor(.white).font(.subheadline)
@@ -199,6 +213,14 @@ struct AccountView: View {
                 }
                 .pickerStyle(.menu)
             }
+
+            Toggle(isOn: Binding(
+                get: { appState.settings.fillPortraitScreen },
+                set: { v in appState.updateSettings { $0.fillPortraitScreen = v } }
+            )) {
+                Text("竖屏短剧满屏沉浸显示").foregroundColor(.white).font(.subheadline)
+            }
+            .tint(CinemaTheme.accent)
 
             Toggle(isOn: Binding(
                 get: { appState.settings.showDanmaku },

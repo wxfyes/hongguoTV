@@ -3,38 +3,44 @@ import SwiftUI
 
 struct RootTabView: View {
     @EnvironmentObject var appState: AppState
-    @State private var selectedTab = 0
 
     var body: some View {
         ZStack {
-            TabView(selection: $selectedTab) {
+            TabView(selection: $appState.selectedTab) {
                 NavigationView {
                     FeedView()
                 }
                 .navigationViewStyle(.stack)
-                .tabItem { Label("推荐", systemImage: "flame.fill") }
-                .tag(0)
+                .tabItem { Label(MainTab.drama.rawValue, systemImage: MainTab.drama.systemImage) }
+                .tag(MainTab.drama)
 
                 NavigationView {
-                    DiscoverView()
+                    VodView()
                 }
                 .navigationViewStyle(.stack)
-                .tabItem { Label("发现", systemImage: "square.grid.2x2.fill") }
-                .tag(1)
+                .tabItem { Label(MainTab.vod.rawValue, systemImage: MainTab.vod.systemImage) }
+                .tag(MainTab.vod)
+
+                NavigationView {
+                    LiveView()
+                }
+                .navigationViewStyle(.stack)
+                .tabItem { Label(MainTab.live.rawValue, systemImage: MainTab.live.systemImage) }
+                .tag(MainTab.live)
 
                 NavigationView {
                     SearchView()
                 }
                 .navigationViewStyle(.stack)
-                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
-                .tag(2)
+                .tabItem { Label(MainTab.search.rawValue, systemImage: MainTab.search.systemImage) }
+                .tag(MainTab.search)
 
                 NavigationView {
                     AccountView()
                 }
                 .navigationViewStyle(.stack)
-                .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
-                .tag(3)
+                .tabItem { Label(MainTab.account.rawValue, systemImage: MainTab.account.systemImage) }
+                .tag(MainTab.account)
             }
             .accentColor(CinemaTheme.accent)
 

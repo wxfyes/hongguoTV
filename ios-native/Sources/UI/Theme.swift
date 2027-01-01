@@ -35,6 +35,51 @@ struct PillChip: View {
     }
 }
 
+struct PosterImage: View {
+    let urlString: String
+    var badge: String = ""
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            AsyncImage(url: URL(string: urlString)) { phase in
+                switch phase {
+                case .success(let img):
+                    img.resizable().scaledToFill()
+                case .failure:
+                    CinemaTheme.elevated.overlay(
+                        Image(systemName: "film").foregroundColor(CinemaTheme.textMuted)
+                    )
+                default:
+                    CinemaTheme.elevated
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .aspectRatio(0.72, contentMode: .fill)
+            .clipped()
+
+            LinearGradient(
+                colors: [.clear, Color.black.opacity(0.68)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+
+            if !badge.isEmpty {
+                Text(badge)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.black.opacity(0.72))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .padding(5)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(CinemaTheme.border, lineWidth: 1))
+    }
+}
+
 struct SeriesPosterCard: View {
     let series: Series
     var rankIndex: Int? = nil

@@ -129,4 +129,61 @@ final class ProtocolGoldenTests: XCTestCase {
 
         XCTAssertEqual(WebLoginClient.mix("+86 13800138000"), "2e3d332534363d353534363d353535")
     }
+
+    func testVodSkipPolicyAndM3u8AdStrip() {
+        let skip = VodSkipConfig(introMs: 90_000, outroMs: 120_000)
+        // Normal episode should auto-skip intro
+        XCTAssertEqual(
+            VodSkipPolicy.introSeekTargetMs(skip: skip, episodeCount: 24, durationMs: 2_700_000, currentPosMs: 1_000, pendingResumeMs: 0),
+            90_000
+        )
+        // Single movie must not skip
+        XCTAssertNil(
+            VodSkipPolicy.introSeekTargetMs(skip: skip, episodeCount: 1, durationMs: 5_400_000, currentPosMs: 1_000, pendingResumeMs: 0)
+        )
+        // Outro triggers on non-final episode
+        XCTAssertTrue(
+            VodSkipPolicy.shouldSkipOutroToNext(skip: skip, episodeIndex: 0, episodeCount: 24, durationMs: 2_700_000, currentPosMs: 2_590_000)
+        )
+        // Outro does not trigger on final episode
+        XCTAssertFalse(
+            VodSkipPolicy.shouldSkipOutroToNext(skip: skip, episodeIndex: 23, episodeCount: 24, durationMs: 2_700_000, currentPosMs: 2_590_000)
+        )
+
+        // M3U8 discontinuity ad stripping
+        var lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
+        for i in 0..<25 {
+            lines.append("#EXTINF:6.0,")
+            lines.append("https://cdn.example.com/main/seg\(i).ts")
+        }
+        lines.append("#EXT-X-DISCONTINUITY")
+        for i in 0..<3 {
+            lines.append("#EXTINF:5.0,")
+            lines.append("https://ads.bad.com/ad/ad\(i).ts")
+        }
+        lines.append("#EXT-X-DISCONTINUITY")
+        for i in 25..<35 {
+            lines.append("#EXTINF:6.0,")
+            lines.append("https://cdn.example.com/main/seg\(i).ts")
+        }
+        lines.append("#EXT-X-ENDLIST")
+        let cleaned = LocalDecryptServer.rewriteM3u8(lines.joined(separator: "\n"), baseUrl: "https://cdn.example.com/main/index.m3u8", token: "tok", port: 8080, stripAds: true)
+        XCTAssertFalse(cleaned.contains("ads.bad.com"))
+        XCTAssertTrue(cleaned.contains("https://cdn.example.com/main/seg0.ts"))
+        XCTAssertTrue(cleaned.contains("https://cdn.example.com/main/seg34.ts"))
+    }
+
+    func testLiveNormalizationAndParser() {
+        XCTAssertEqual(LiveEngine.normalizeChannelKey("CCTV-01 综合高清"), "CCTV1")
+        XCTAssertEqual(LiveEngine.normalizeChannelKey("CCTV5+ 体育赛事 HD"), "CCTV5+")
+        let sample = """
+        央视频道,#genre#
+        CCTV-1,http://example.com/cctv1.m3u8
+        卫视频道,#genre#
+        湖南卫视,http://example.com/hn.m3u8
+        """
+        let groups = LiveEngine.parse(sample)
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups[0].channels.first?.name, "CCTV-1")
+    }
 }

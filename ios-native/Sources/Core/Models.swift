@@ -168,11 +168,59 @@ struct WatchHistoryEntry: Identifiable, Codable, Hashable {
     let updatedAt: Int64
 }
 
+enum MainTab: String, CaseIterable, Identifiable, Codable {
+    case drama = "短剧"
+    case vod = "影视"
+    case live = "直播"
+    case search = "搜索"
+    case account = "我的"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .drama: return "flame.fill"
+        case .vod: return "film.fill"
+        case .live: return "tv.fill"
+        case .search: return "magnifyingglass"
+        case .account: return "person.crop.circle.fill"
+        }
+    }
+}
+
 struct AppSettings: Codable, Hashable {
     var maxQuality: Int = 1080
     var playbackRate: Float = 1.0
     var showDanmaku: Bool = true
     var autoPlayNextDrama: Bool = true
+    var fillPortraitScreen: Bool = true
+    var startTab: String = MainTab.drama.rawValue
+
+    init(
+        maxQuality: Int = 1080,
+        playbackRate: Float = 1.0,
+        showDanmaku: Bool = true,
+        autoPlayNextDrama: Bool = true,
+        fillPortraitScreen: Bool = true,
+        startTab: String = MainTab.drama.rawValue
+    ) {
+        self.maxQuality = maxQuality
+        self.playbackRate = playbackRate
+        self.showDanmaku = showDanmaku
+        self.autoPlayNextDrama = autoPlayNextDrama
+        self.fillPortraitScreen = fillPortraitScreen
+        self.startTab = startTab
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        maxQuality = (try? c.decodeIfPresent(Int.self, forKey: .maxQuality)) ?? 1080
+        playbackRate = (try? c.decodeIfPresent(Float.self, forKey: .playbackRate)) ?? 1.0
+        showDanmaku = (try? c.decodeIfPresent(Bool.self, forKey: .showDanmaku)) ?? true
+        autoPlayNextDrama = (try? c.decodeIfPresent(Bool.self, forKey: .autoPlayNextDrama)) ?? true
+        fillPortraitScreen = (try? c.decodeIfPresent(Bool.self, forKey: .fillPortraitScreen)) ?? true
+        startTab = (try? c.decodeIfPresent(String.self, forKey: .startTab)) ?? MainTab.drama.rawValue
+    }
 }
 
 enum NextDramaPick: Hashable {
